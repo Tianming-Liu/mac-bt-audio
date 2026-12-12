@@ -254,7 +254,8 @@ private struct MacBTAudio {
                 guard arguments.count == 1 else { throw CommandError("list 无需附加参数") }
                 showDevices(try OutputDevice.enumerate())
             case "run":
-                if arguments.dropFirst().first == "--help" {
+                let option = arguments.dropFirst().first
+                if option == "--help" || option == "-h" {
                     emit(usage)
                     return
                 }

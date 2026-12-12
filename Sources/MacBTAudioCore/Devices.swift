@@ -80,14 +80,28 @@ enum HAL {
         return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
-    static func ownProcess() throws -> AudioObjectID {
-        var pid = getpid()
+    static func ownProcess(
+        lookup: (pid_t) throws -> AudioObjectID = processObject,
+        wait: () -> Void = { Thread.sleep(forTimeInterval: 0.015) }
+    ) throws -> AudioObjectID {
+        let pid = getpid()
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(300)
+        repeat {
+            let process = try lookup(pid)
+            if process != kAudioObjectUnknown { return process }
+            if clock.now < deadline { wait() }
+        } while clock.now < deadline
+        throw AudioFailure("等待 300 毫秒后，CoreAudio 仍未识别输出进程（PID \(pid)）")
+    }
+
+    private static func processObject(_ pid: pid_t) throws -> AudioObjectID {
+        var pid = pid
         var process = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var property = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
         try check(AudioObjectGetPropertyData(system, &property, UInt32(MemoryLayout<pid_t>.size),
                                              &pid, &size, &process), "查找本进程的 CoreAudio 对象")
-        guard process != kAudioObjectUnknown else { throw AudioFailure("CoreAudio 尚未识别输出进程（PID \(pid)）") }
         return process
     }
 

@@ -24,6 +24,15 @@ public struct CaptureStatus: Sendable {
     public let audibleFrames: UInt64
 }
 
+func checkIOStop(_ status: OSStatus, device: AudioDeviceID) throws {
+    switch status {
+    case kAudioHardwareNotRunningError, kAudioHardwareBadDeviceError, kAudioHardwareBadObjectError:
+        return
+    default:
+        try check(status, "停止 IOProc（设备 \(device)）")
+    }
+}
+
 private final class IORegistration {
     let device: AudioDeviceID
     var proc: AudioDeviceIOProcID?
@@ -34,10 +43,7 @@ private final class IORegistration {
         guard let proc else { throw AudioFailure("CoreAudio 未返回 IOProc（设备 \(device)）") }
         try check(AudioDeviceStart(device, proc), "启动 IOProc（设备 \(device)）")
         lifecycle.onClose(phase) {
-            let result = AudioDeviceStop(self.device, proc)
-            if result != kAudioHardwareNotRunningError {
-                try check(result, "停止 IOProc（设备 \(self.device)）")
-            }
+            try checkIOStop(AudioDeviceStop(self.device, proc), device: self.device)
         }
     }
 

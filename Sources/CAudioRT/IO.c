@@ -259,6 +259,7 @@ static OSStatus output_proc(AudioObjectID device, const AudioTimeStamp *now,
         if (route->tail) {
             float scale = (float)--route->tail / route->fade_frames;
             frame = (RTFrame){route->last.left * scale, route->last.right * scale};
+            if (!route->tail) route->last = (RTFrame){0};
         }
         if (left.samples) {
             left.samples[i * left.stride] = left.samples == right.samples ?
@@ -273,6 +274,10 @@ RTCapture *rt_capture_create(RTRoute *const *routes, uint32_t count, double rate
     RTCapture *capture = calloc(1, sizeof(*capture) + count * sizeof(*routes));
     if (!capture) return NULL;
     capture->seconds_per_tick = seconds_per_tick();
+    if (capture->seconds_per_tick <= 0) {
+        rt_capture_destroy(capture);
+        return NULL;
+    }
     capture->rate = rate;
     capture->count = count;
     memcpy(capture->routes, routes, count * sizeof(*routes));

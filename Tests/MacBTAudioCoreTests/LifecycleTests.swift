@@ -1,3 +1,4 @@
+import CoreAudio
 import Testing
 @testable import MacBTAudioCore
 
@@ -53,4 +54,51 @@ func partialStartRollsBackInOrder(failureAt: Int) {
     #expect(lifecycle.close().count == 1)
     #expect(destroyed)
     #expect(lifecycle.close().isEmpty)
+}
+
+@Test(arguments: [noErr, kAudioHardwareNotRunningError, kAudioHardwareBadDeviceError, kAudioHardwareBadObjectError])
+func stopAllowsUnavailableIOProc(status: OSStatus) throws {
+    try checkIOStop(status, device: 42)
+}
+
+@Test func stopReportsUnexpectedFailure() throws {
+    let status = kAudioHardwareUnspecifiedError
+    let error = try #require(throws: HALError.self) {
+        try checkIOStop(status, device: 42)
+    }
+    #expect(error.status == status)
+    #expect(error.operation.contains("42"))
+}
+
+@Test func ownProcessRetriesUnknownProcess() throws {
+    var attempts = 0
+    var waits = 0
+    let process = try HAL.ownProcess(lookup: { pid in
+        #expect(pid == getpid())
+        attempts += 1
+        return attempts < 3 ? AudioObjectID(kAudioObjectUnknown) : 42
+    }, wait: { waits += 1 })
+    #expect(process == 42)
+    #expect(attempts == 3)
+    #expect(waits == 2)
+}
+
+@Test func ownProcessTimesOutWhenProcessRemainsUnknown() throws {
+    var attempts = 0
+    let error = try #require(throws: AudioFailure.self) {
+        try HAL.ownProcess(lookup: { _ in
+            attempts += 1
+            return AudioObjectID(kAudioObjectUnknown)
+        })
+    }
+    #expect(attempts > 1)
+    #expect(error.message.contains("300 毫秒"))
+    #expect(error.message.contains("PID \(getpid())"))
+}
+
+@Test func ownProcessPropagatesLookupFailureImmediately() {
+    #expect(throws: SimulatedFailure.setup) {
+        try HAL.ownProcess(lookup: { _ in throw SimulatedFailure.setup },
+                           wait: { Issue.record("查询失败后不应重试") })
+    }
 }

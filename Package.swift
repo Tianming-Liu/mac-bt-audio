@@ -1,5 +1,9 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+let infoPlistPath = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("Sources/mac-bt-audio/Info.plist").path
 
 let package = Package(
     name: "mac-bt-audio",
@@ -17,7 +21,7 @@ let package = Package(
             exclude: ["Info.plist"],
             linkerSettings: [.unsafeFlags([
                 "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
-                "-Xlinker", "Sources/mac-bt-audio/Info.plist",
+                "-Xlinker", infoPlistPath,
             ])]
         ),
         .testTarget(name: "MacBTAudioCoreTests", dependencies: ["MacBTAudioCore", "CAudioRT"]),
