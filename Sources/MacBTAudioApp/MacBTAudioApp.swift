@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         sampling?.cancel()
+        model.stopObservingDevices()
         model.stop()
     }
 

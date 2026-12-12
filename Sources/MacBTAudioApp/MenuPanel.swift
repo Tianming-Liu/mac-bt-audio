@@ -178,7 +178,7 @@ private struct DeviceCard: View {
             Divider()
             HStack {
                 Slider(value: Binding(get: { Double(settings.volume) },
-                                      set: { model.setVolume(Int($0), uid: device.uid) }),
+                                      set: { value in model.setVolume(Int(value.rounded()), uid: device.uid) }),
                        in: 0...100, step: 1) {
                     Text("音量")
                 }
@@ -194,7 +194,7 @@ private struct DeviceCard: View {
             }
             HStack {
                 Slider(value: Binding(get: { Double(delay) },
-                                      set: { model.setDelay(.manual(Int($0)), uid: device.uid) }),
+                                      set: { value in model.setDelay(.manual(Int(value.rounded())), uid: device.uid) }),
                        in: 0...Double(maximumDelay), step: 1) {
                     Text("延迟")
                 }

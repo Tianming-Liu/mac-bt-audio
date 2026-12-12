@@ -58,6 +58,11 @@ final class MenuModel {
         refreshDevices()
     }
 
+    func stopObservingDevices() {
+        observation?.invalidate()
+        observation = nil
+    }
+
     @discardableResult
     func refreshDevices() -> Bool {
         do {
@@ -150,7 +155,10 @@ final class MenuModel {
             isRunning = true
             sampleStatus()
         } catch {
-            let detail = error.localizedDescription
+            let detail = error.localizedDescription.replacingOccurrences(
+                of: capturePermissionHelp,
+                with: "系统设置 → 隐私与安全性 → 屏幕与系统音频录制。授权后请退出并重新打开 MacBTAudio。"
+            )
             stop()
             let cleanup = message.map { "\n\($0)" } ?? ""
             message = "启动同步失败。\(detail)\(cleanup)"

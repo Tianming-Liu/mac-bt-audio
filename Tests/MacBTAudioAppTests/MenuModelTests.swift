@@ -55,7 +55,7 @@ private final class TestSession: SessionControlling {
 @Test @MainActor func permissionDeniedShowsGuidanceAndKeepsSelection() throws {
     try withPreferences { _, store in
         let session = TestSession()
-        session.startError = AudioFailure("系统音频录制权限被拒绝。")
+        session.startError = AudioFailure("系统音频录制权限被拒绝。\(capturePermissionHelp)")
         let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
                               hardwareStatus: hardwareStatus)
         model.refreshDevices()
@@ -65,6 +65,7 @@ private final class TestSession: SessionControlling {
         #expect(!model.isRunning)
         #expect(model.isSelected("headset"))
         #expect(model.permissionHint?.contains("屏幕与系统音频录制") == true)
+        #expect(model.message?.contains("重新打开 MacBTAudio") == true)
     }
 }
 
