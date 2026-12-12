@@ -1,5 +1,6 @@
 import CAudioRT
 import Dispatch
+import Foundation
 import Testing
 
 private func stereo(_ value: Float) -> RTFrame {
@@ -64,20 +65,22 @@ func rateConversion(inputRate: Double) throws {
     let ring = try #require(rt_ring_create(8192))
     defer { rt_ring_destroy(ring) }
     let written = 8192
-    for i in 0..<written { _ = rt_ring_write(ring, stereo(Float(i))) }
-    var state = rt_resampler_init(inputRate, outputRate)
+    for i in 0..<written { _ = rt_ring_write(ring, stereo(Float(i) / Float(written))) }
+    let state = try #require(rt_resampler_create(inputRate, outputRate))
+    defer { rt_resampler_destroy(state) }
     var frame = RTFrame()
     let rendered = 4000
     var maxError: Float = 0
     for i in 0..<rendered {
-        guard rt_resampler_read(&state, ring, &frame) else {
+        guard rt_resampler_read(state, ring, &frame) else {
             Issue.record("可用帧不足")
             return
         }
-        let expected = Float(Double(i) * inputRate / outputRate)
+        guard i >= 64 else { continue } // The interpolator extends the first sample during startup.
+        let expected = Float(Double(i) * inputRate / outputRate) / Float(written)
         maxError = max(maxError, abs(frame.left - expected), abs(frame.right + expected))
     }
-    #expect(maxError < 0.001)
+    #expect(maxError < 1e-6)
     #expect(abs(Double(written) - Double(rt_ring_level(ring)) - Double(rendered) * inputRate / outputRate) <= 1)
 }
 
@@ -88,13 +91,12 @@ func compensateDrift(ppm: Double) throws {
     let fill = 2048
     for _ in 0..<fill { _ = rt_ring_write(ring, stereo(1)) }
     let rate = 48_000.0
-    var state = rt_resampler_init(rate, rate)
-    rt_resampler_adjust(&state, 7, 1)
-    #expect(state.ppm == 0)
-    rt_resampler_adjust(&state, ppm, 0.1)
-    #expect(abs(state.ppm) == 30)
-    for _ in 0..<3 { rt_resampler_adjust(&state, ppm, 1) }
-    #expect(state.ppm == ppm)
+    let state = try #require(rt_resampler_create(rate, rate))
+    defer { rt_resampler_destroy(state) }
+    rt_resampler_adjust(state, ppm, 0.1)
+    #expect(abs(rt_resampler_ppm(state)) == 200)
+    for _ in 0..<3 { rt_resampler_adjust(state, ppm, 1) }
+    #expect(rt_resampler_ppm(state) == ppm)
 
     let quantum = 480
     let ratio = 1 + ppm * 1e-6
@@ -104,12 +106,45 @@ func compensateDrift(ppm: Double) throws {
         let expected = Int((Double(block * quantum) * ratio).rounded(.down))
         for _ in written..<expected { _ = rt_ring_write(ring, stereo(1)) }
         written = expected
-        for _ in 0..<quantum { _ = rt_resampler_read(&state, ring, &frame) }
+        for _ in 0..<quantum { _ = rt_resampler_read(state, ring, &frame) }
     }
     #expect(abs(Int(rt_ring_level(ring)) - fill) <= 1)
     #expect(rt_ring_underruns(ring) == 0 && rt_ring_overflows(ring) == 0)
-    rt_resampler_adjust(&state, ppm > 0 ? 90_000 : -90_000, 10)
-    #expect(abs(state.ppm) == 1500)
+    rt_resampler_adjust(state, ppm > 0 ? 90_000 : -90_000, 10)
+    #expect(abs(rt_resampler_ppm(state)) == 10_000)
+}
+
+@Test(arguments: [17_000.0, 23_500.0])
+func downsamplingSineQuality(frequency: Double) throws {
+    let inputRate = 48_000.0
+    let outputRate = 44_100.0
+    let ring = try #require(rt_ring_create(8192))
+    defer { rt_ring_destroy(ring) }
+    let state = try #require(rt_resampler_create(inputRate, outputRate))
+    defer { rt_resampler_destroy(state) }
+    let omega = 2 * Double.pi * frequency / inputRate
+    func sine(_ index: Double) -> Double { sin(index * omega) }
+    for i in 0..<8192 { _ = rt_ring_write(ring, stereo(Float(sine(Double(i))))) }
+
+    var frame = RTFrame()
+    var error = 0.0
+    var linearError = 0.0
+    let samples = 512..<7168
+    for i in 0..<samples.upperBound {
+        guard rt_resampler_read(state, ring, &frame) else {
+            Issue.record("可用帧不足")
+            return
+        }
+        guard samples.contains(i) else { continue }
+        let position = Double(i) * inputRate / outputRate
+        let index = position.rounded(.down)
+        let linear = sine(index) + (sine(index + 1) - sine(index)) * (position - index)
+        let expected = frequency < outputRate / 2 ? sine(position) : 0
+        error += pow(Double(frame.left) - expected, 2)
+        linearError += pow(linear - expected, 2)
+    }
+    #expect(sqrt(error / Double(samples.count)) < 0.003)
+    #expect(10 * log10(linearError / error) > 40)
 }
 
 @Test(arguments: [0, 1, 300])

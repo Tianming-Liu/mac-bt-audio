@@ -222,12 +222,19 @@ private final class Console {
 
     private func showStatus() {
         if let capture = session.captureStatus {
-            emit("采集 \(decimal(capture.sampleRate, 0)) Hz，累计 \(capture.frames) 帧，非零 \(capture.audibleFrames) 帧")
+            let measured = capture.measuredSampleRate.map { decimal($0) + " Hz" } ?? "待采样"
+            let cadence = capture.callbacksPerSecond.map { decimal($0) + " 次/秒" } ?? "待采样"
+            emit("采集标称 \(decimal(capture.sampleRate, 0)) Hz，实测 \(measured)，回调 \(cadence)，累计 \(capture.frames) 帧，非零 \(capture.audibleFrames) 帧")
         }
-        emit("ID\tHz\t基线 ms\t当前 ms\t模式\t音量\t漂移 ppm\t水位帧/ms\t欠载\t溢出\t重同步\t状态")
-        for row in session.statuses {
+        emit("ID\tHz\t基线 ms\t当前 ms\t模式\t音量\t帧率差 ppm\t校正 ppm\t水位帧/ms\t平滑/目标 ms\t欠载\t溢出\t重同步\t状态")
+        let rows = session.statuses
+        for row in rows {
             let volume = "\(row.volume)%\(row.muted ? "（静音）" : "")"
-            emit("\(row.device.id)\t\(decimal(row.device.sampleRate, 0))\t\(row.baseline.milliseconds)\t\(row.delayMilliseconds)\t\(row.automatic ? "自动" : "手动")\t\(volume)\t\(row.driftPPM)\t\(row.ringFrames)/\(decimal(row.ringMilliseconds))\t\(row.underruns)\t\(row.overflows)\t\(row.resyncs)\t\(row.running ? "运行" : "预填充")")
+            emit("\(row.device.id)\t\(decimal(row.device.sampleRate, 0))\t\(row.baseline.milliseconds)\t\(row.delayMilliseconds)\t\(row.automatic ? "自动" : "手动")\t\(volume)\t\(row.driftPPM)\t\(row.correctionPPM)\t\(row.ringFrames)/\(decimal(row.ringMilliseconds))\t\(decimal(row.filteredRingMilliseconds))/\(decimal(row.targetRingMilliseconds))\t\(row.underruns)\t\(row.overflows)\t\(row.resyncs)\t\(row.running ? "运行" : "预填充")")
+        }
+        let levels = rows.filter(\.running).map(\.filteredRingMilliseconds)
+        if levels.count > 1, let min = levels.min(), let max = levels.max() {
+            emit("运行路由间平滑水位差 \(decimal(max - min)) ms")
         }
     }
 

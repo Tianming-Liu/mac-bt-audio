@@ -11,15 +11,16 @@ public struct RouteStatus: Sendable {
     public let automatic: Bool
     public let volume: Int
     public let muted: Bool
-    public let driftPPM: Int32
+    public let driftPPM, correctionPPM: Int32
     public let ringFrames: UInt32
-    public let ringMilliseconds: Double
+    public let ringMilliseconds, filteredRingMilliseconds, targetRingMilliseconds: Double
     public let underruns, overflows, resyncs: UInt64
     public let running: Bool
 }
 
 public struct CaptureStatus: Sendable {
     public let sampleRate: Double
+    public let measuredSampleRate, callbacksPerSecond: Double?
     public let frames: UInt64
     public let audibleFrames: UInt64
 }
@@ -178,7 +179,7 @@ public final class AudioSession {
         let buffer = try HAL.read(aggregateID, HAL.address(kAudioDevicePropertyBufferFrameSize), UInt32(0))
         let captureBufferSeconds = Double(buffer) / captureRate
         let maxOutputScheduling = (devices.map { $0.latency.schedulingMilliseconds }.max() ?? 0) / 1000
-        let commonLead = max(0.08, 2 * (captureBufferSeconds + maxOutputScheduling))
+        let commonLead = max(0.04, 2 * (captureBufferSeconds + maxOutputScheduling))
         for route in routes {
             // The output timestamp is the hardware handoff time. Include the route's
             // scheduling component here because the alignment baseline uses the full latency.
@@ -323,12 +324,18 @@ public final class AudioSession {
     }
 
     public var statuses: [RouteStatus] {
-        routes.map { route in
+        let capturePPM = capture.pointer.map { rt_capture_cadence($0).ppm } ?? 0
+        let millisecondsPerFrame = captureRate > 0 ? 1000 / captureRate : 0
+        return routes.map { route in
             let stats = rt_route_stats(route.engine)
+            let relativeRate = (1 + Double(capturePPM) * 1e-6) / (1 + Double(stats.output_ppm) * 1e-6)
+            let driftPPM = Int32(((relativeRate - 1) * 1e6).rounded())
             return RouteStatus(device: route.device, baseline: route.baseline, delayMilliseconds: route.delay,
                                automatic: route.manualDelay == nil, volume: route.volume, muted: route.muted,
-                               driftPPM: stats.drift_ppm, ringFrames: stats.level,
-                               ringMilliseconds: captureRate > 0 ? Double(stats.level) * 1000 / captureRate : 0,
+                               driftPPM: driftPPM, correctionPPM: stats.correction_ppm, ringFrames: stats.level,
+                               ringMilliseconds: Double(stats.level) * millisecondsPerFrame,
+                               filteredRingMilliseconds: Double(stats.filtered_frames) * millisecondsPerFrame,
+                               targetRingMilliseconds: Double(stats.target_frames) * millisecondsPerFrame,
                                underruns: stats.underruns, overflows: stats.overflows,
                                resyncs: stats.resyncs, running: stats.running)
         }
@@ -336,7 +343,11 @@ public final class AudioSession {
 
     public var captureStatus: CaptureStatus? {
         guard let capture = capture.pointer else { return nil }
-        return CaptureStatus(sampleRate: captureRate, frames: rt_capture_frames(capture),
+        let cadence = rt_capture_cadence(capture)
+        return CaptureStatus(sampleRate: captureRate,
+                             measuredSampleRate: cadence.callbacks_millihz > 0 ? captureRate * (1 + Double(cadence.ppm) * 1e-6) : nil,
+                             callbacksPerSecond: cadence.callbacks_millihz > 0 ? Double(cadence.callbacks_millihz) / 1000 : nil,
+                             frames: rt_capture_frames(capture),
                              audibleFrames: rt_capture_audible_frames(capture))
     }
 }

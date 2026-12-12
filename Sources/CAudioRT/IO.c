@@ -7,35 +7,37 @@
 #include <string.h>
 
 typedef struct {
-    uint64_t host;
-    double sample, ppm;
+    uint64_t host, frames, callbacks;
+    double ppm, callback_rate;
 } Clock;
 
 struct RTRoute {
     RTRing *ring;
     RTDelay *delay;
-    RTResampler resampler;
+    RTResampler *resampler;
     RTGain gain;
     RTFrame last;
     Clock clock;
     double rate, input_rate, seconds_per_tick, lead;
-    double level, target_level, settling_seconds;
+    double level, target_level, startup_sum, startup_seconds, integral;
     uint32_t left, right, prefill, fade_frames, resume_fade, tail;
     uint64_t seen_overflows;
     bool started;
 
     _Atomic uint64_t anchor, resyncs;
     _Atomic uint32_t volume, delay_ms, ready, running;
-    _Atomic int32_t capture_ppm, drift_ppm;
+    _Atomic int32_t output_ppm, correction_ppm;
+    _Atomic uint32_t target_frames, filtered_frames;
 };
 
 struct RTCapture {
     Clock clock;
     double rate, seconds_per_tick;
-    uint64_t anchor;
     uint32_t count;
     bool published;
     _Atomic uint64_t frames, audible_frames;
+    _Atomic int32_t cadence_ppm;
+    _Atomic uint32_t callbacks_millihz;
     RTRoute *routes[];
 };
 
@@ -49,17 +51,27 @@ static uint64_t host_time(const AudioTimeStamp *stamp) {
     return stamp && (stamp->mFlags & kAudioTimeStampHostTimeValid) ? stamp->mHostTime : 0;
 }
 
-static void update_clock(Clock *clock, const AudioTimeStamp *stamp, double rate, double tick) {
-    uint64_t host = host_time(stamp);
-    if (!host || !(stamp->mFlags & kAudioTimeStampSampleTimeValid)) return;
-    if (clock->host && host >= clock->host && stamp->mSampleTime >= clock->sample) {
-        double seconds = (host - clock->host) * tick;
-        if (seconds < .5) return;
-        double ppm = ((stamp->mSampleTime - clock->sample) / (seconds * rate) - 1) * 1e6;
-        if (fabs(ppm) < 5000) clock->ppm += .2 * (ppm - clock->ppm);
+static void update_clock(Clock *clock, const AudioTimeStamp *now, uint32_t frames,
+                         double rate, double tick) {
+    // Count frames transferred by the IOProc against callback host time. Presentation
+    // sample time and rate scalar describe the HAL timeline, not buffer throughput.
+    uint64_t host = host_time(now);
+    if (!host) host = mach_absolute_time();
+    double seconds = clock->host && host > clock->host ? (host - clock->host) * tick : 0;
+    if (!seconds || seconds >= 2) {
+        if (seconds >= 2) {
+            double ppm = (clock->frames / (seconds * rate) - 1) * 1e6;
+            if (fabs(ppm) < 100000) {
+                clock->ppm += .5 * (ppm - clock->ppm);
+                double callbacks = clock->callbacks / seconds;
+                clock->callback_rate += (clock->callback_rate ? .5 : 1) * (callbacks - clock->callback_rate);
+            }
+        }
+        clock->host = host;
+        clock->frames = clock->callbacks = 0;
     }
-    clock->host = host;
-    clock->sample = stamp->mSampleTime;
+    clock->frames += frames;
+    ++clock->callbacks;
 }
 
 RTRoute *rt_route_create(double output_rate, uint32_t initial_ms, uint32_t left, uint32_t right) {
@@ -81,13 +93,16 @@ RTRoute *rt_route_create(double output_rate, uint32_t initial_ms, uint32_t left,
     atomic_init(&route->delay_ms, initial_ms);
     atomic_init(&route->ready, 0);
     atomic_init(&route->running, 0);
-    atomic_init(&route->capture_ppm, 0);
-    atomic_init(&route->drift_ppm, 0);
+    atomic_init(&route->output_ppm, 0);
+    atomic_init(&route->correction_ppm, 0);
+    atomic_init(&route->target_frames, 0);
+    atomic_init(&route->filtered_frames, 0);
     return route;
 }
 
 void rt_route_destroy(RTRoute *route) {
     if (!route) return;
+    rt_resampler_destroy(route->resampler);
     rt_ring_destroy(route->ring);
     rt_delay_destroy(route->delay);
     free(route);
@@ -100,7 +115,12 @@ bool rt_route_configure(RTRoute *route, double input_rate, double lead_seconds) 
     while (capacity < input_rate * (2 * lead_seconds + .25)) capacity *= 2;
     route->ring = rt_ring_create(capacity);
     if (!route->ring) return false;
-    route->resampler = rt_resampler_init(input_rate, route->rate);
+    route->resampler = rt_resampler_create(input_rate, route->rate);
+    if (!route->resampler) {
+        rt_ring_destroy(route->ring);
+        route->ring = NULL;
+        return false;
+    }
     route->input_rate = input_rate;
     route->lead = lead_seconds;
     route->prefill = (uint32_t)ceil(input_rate * lead_seconds);
@@ -120,7 +140,10 @@ RTRouteStats rt_route_stats(const RTRoute *route) {
         .overflows = route->ring ? rt_ring_overflows(route->ring) : 0,
         .underruns = route->ring ? rt_ring_underruns(route->ring) : 0,
         .resyncs = atomic_load_explicit(&route->resyncs, memory_order_relaxed),
-        .drift_ppm = atomic_load_explicit(&route->drift_ppm, memory_order_relaxed),
+        .output_ppm = atomic_load_explicit(&route->output_ppm, memory_order_relaxed),
+        .correction_ppm = atomic_load_explicit(&route->correction_ppm, memory_order_relaxed),
+        .target_frames = atomic_load_explicit(&route->target_frames, memory_order_relaxed),
+        .filtered_frames = atomic_load_explicit(&route->filtered_frames, memory_order_relaxed),
         .running = atomic_load_explicit(&route->running, memory_order_relaxed),
     };
 }
@@ -154,7 +177,7 @@ static uint32_t buffer_frames(const AudioBufferList *buffers, bool clear) {
 
 static void reset_playback(RTRoute *route) {
     route->started = false;
-    route->resampler.phase = 0;
+    rt_resampler_reset(route->resampler);
     route->tail = route->fade_frames;
     rt_delay_clear(route->delay);
     atomic_fetch_add_explicit(&route->resyncs, 1, memory_order_relaxed);
@@ -162,18 +185,18 @@ static void reset_playback(RTRoute *route) {
 }
 
 static uint32_t prepare_output(RTRoute *route, const AudioTimeStamp *stamp, uint32_t frames) {
-    update_clock(&route->clock, stamp, route->rate, route->seconds_per_tick);
-    double ppm = atomic_load_explicit(&route->capture_ppm, memory_order_relaxed) - route->clock.ppm;
-    atomic_store_explicit(&route->drift_ppm, (int32_t)lround(ppm), memory_order_relaxed);
-
     uint64_t overflows = rt_ring_overflows(route->ring);
     uint32_t level = rt_ring_level(route->ring);
-    if (overflows != route->seen_overflows) {
+    bool have_target = route->startup_seconds >= .5;
+    uint32_t recovery_level = have_target ? (uint32_t)ceil(route->target_level) : route->prefill;
+    // Recover from a stalled route before the backlog becomes audible as hundreds of ms of lag.
+    bool backlog = route->started && level > route->target_level + route->input_rate * .075;
+    if (backlog || overflows != route->seen_overflows) {
         route->seen_overflows = overflows;
         reset_playback(route);
-        if (level > route->prefill) {
-            rt_ring_discard(route->ring, level - route->prefill);
-            level = route->prefill;
+        if (level > recovery_level) {
+            rt_ring_discard(route->ring, level - recovery_level);
+            level = recovery_level;
         }
     }
 
@@ -192,10 +215,11 @@ static uint32_t prepare_output(RTRoute *route, const AudioTimeStamp *stamp, uint
                 double late = (host - anchor) * route->seconds_per_tick * route->input_rate;
                 skip = late >= level ? level : (uint32_t)late;
             }
-        } else if (level < route->prefill) {
+        } else if (level < recovery_level) {
             return frames;
         }
-        uint32_t minimum = (uint32_t)ceil((frames - start) * route->input_rate / route->rate) + 2;
+        double max_step = route->input_rate / route->rate * (1 + RT_RESAMPLER_MAX_PPM * 1e-6);
+        uint32_t minimum = (uint32_t)ceil((frames - start) * max_step) + RT_RESAMPLER_LOOKAHEAD;
         if (route->tail) return frames;
         if (level - skip < minimum) {
             if (skip) {
@@ -205,35 +229,66 @@ static uint32_t prepare_output(RTRoute *route, const AudioTimeStamp *stamp, uint
             }
             return frames;
         }
+        if (have_target && !anchor) {
+            // Discard the excess accumulated during the fade at the original watermark.
+            uint32_t keep = recovery_level > minimum ? recovery_level : minimum;
+            if (level > keep) skip = level - keep;
+        }
         if (skip) rt_ring_discard(route->ring, skip);
         atomic_store_explicit(&route->anchor, 0, memory_order_relaxed);
         level -= skip;
-        route->target_level = route->level = level + start * (route->input_rate / route->rate);
-        route->settling_seconds = 2;
+        route->level = level + start * (route->input_rate / route->rate);
+        if (!have_target) {
+            route->target_level = route->level;
+            route->startup_seconds = route->startup_sum = 0;
+            route->integral = rt_resampler_ppm(route->resampler);
+        }
         route->started = true;
         route->resume_fade = route->fade_frames;
         atomic_store_explicit(&route->running, 1, memory_order_relaxed);
     }
 
     double interval = frames / route->rate;
-    route->level += fmin(1, interval / 2) * (level + start * (route->input_rate / route->rate) - route->level);
-    if (route->settling_seconds > 0) {
-        route->settling_seconds -= interval;
-        route->target_level = route->level;
+    double watermark = level + start * (route->input_rate / route->rate);
+    route->level += interval / (.35 + interval) * (watermark - route->level);
+    if (route->startup_seconds < .5) {
+        // Average the buffer quanta around the shared start position, then hold that target.
+        route->startup_seconds += interval;
+        route->startup_sum += watermark * interval;
+        route->target_level = route->startup_sum / route->startup_seconds;
+    } else {
+        // Positive error means more input frames must be consumed per output frame.
+        // The integral learns the persistent frame-rate mismatch, including HAL padding or gaps.
+        double error = (route->level - route->target_level) / route->input_rate;
+        double proportional = 500000 * error;
+        double integral = fmax(-RT_RESAMPLER_MAX_PPM, fmin(RT_RESAMPLER_MAX_PPM,
+                               route->integral + 70000 * error * interval));
+        double requested = proportional + integral;
+        if (fabs(requested) <= RT_RESAMPLER_MAX_PPM || requested * error < 0) {
+            route->integral = integral;
+        }
+        rt_resampler_adjust(route->resampler, proportional + route->integral, interval);
     }
-    double relative_error = (route->level - route->target_level) / route->input_rate;
-    double water_ppm = fmax(-750, fmin(750, relative_error * 100000));
-    rt_resampler_adjust(&route->resampler, ppm + water_ppm, interval);
+    // Expose filtered levels on the same post-render basis as the raw ring snapshot.
+    double consumed = frames * (route->input_rate / route->rate);
+    atomic_store_explicit(&route->target_frames, (uint32_t)fmax(0, route->target_level - consumed),
+                          memory_order_relaxed);
+    atomic_store_explicit(&route->filtered_frames, (uint32_t)fmax(0, route->level - consumed),
+                          memory_order_relaxed);
+    atomic_store_explicit(&route->correction_ppm, (int32_t)lround(rt_resampler_ppm(route->resampler)),
+                          memory_order_relaxed);
     return start;
 }
 
-static OSStatus output_proc(AudioObjectID device, const AudioTimeStamp *now,
+OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
                             const AudioBufferList *input, const AudioTimeStamp *in_time,
                             AudioBufferList *output, const AudioTimeStamp *out_time, void *context) {
     RTRoute *route = context;
     if (!output) return noErr;
     uint32_t frames = buffer_frames(output, true);
     if (!frames || !atomic_load_explicit(&route->ready, memory_order_acquire)) return noErr;
+    update_clock(&route->clock, now, frames, route->rate, route->seconds_per_tick);
+    atomic_store_explicit(&route->output_ppm, (int32_t)lround(route->clock.ppm), memory_order_relaxed);
     Channel left = channel(output, route->left);
     Channel right = channel(output, route->right);
     rt_gain_set(&route->gain, atomic_load_explicit(&route->volume, memory_order_relaxed) / 100.f,
@@ -243,7 +298,7 @@ static OSStatus output_proc(AudioObjectID device, const AudioTimeStamp *now,
     for (uint32_t i = 0; i < frames; ++i) {
         RTFrame frame = {0};
         if (i >= start && route->started) {
-            if (rt_resampler_read(&route->resampler, route->ring, &frame)) {
+            if (rt_resampler_read(route->resampler, route->ring, &frame)) {
                 frame = rt_delay_process(route->delay, frame);
                 float gain = rt_gain_next(&route->gain);
                 if (route->resume_fade) {
@@ -283,6 +338,8 @@ RTCapture *rt_capture_create(RTRoute *const *routes, uint32_t count, double rate
     memcpy(capture->routes, routes, count * sizeof(*routes));
     atomic_init(&capture->frames, 0);
     atomic_init(&capture->audible_frames, 0);
+    atomic_init(&capture->cadence_ppm, 0);
+    atomic_init(&capture->callbacks_millihz, 0);
     return capture;
 }
 
@@ -294,7 +351,14 @@ uint64_t rt_capture_audible_frames(const RTCapture *capture) {
     return atomic_load_explicit(&capture->audible_frames, memory_order_relaxed);
 }
 
-static OSStatus input_proc(AudioObjectID device, const AudioTimeStamp *now,
+RTCaptureCadence rt_capture_cadence(const RTCapture *capture) {
+    return (RTCaptureCadence){
+        .ppm = atomic_load_explicit(&capture->cadence_ppm, memory_order_relaxed),
+        .callbacks_millihz = atomic_load_explicit(&capture->callbacks_millihz, memory_order_relaxed),
+    };
+}
+
+OSStatus rt_capture_io(AudioObjectID device, const AudioTimeStamp *now,
                            const AudioBufferList *input, const AudioTimeStamp *in_time,
                            AudioBufferList *output, const AudioTimeStamp *out_time, void *context) {
     RTCapture *capture = context;
@@ -306,7 +370,10 @@ static OSStatus input_proc(AudioObjectID device, const AudioTimeStamp *now,
     if (!left.samples) return noErr;
     if (!right.samples) right = left;
 
-    update_clock(&capture->clock, in_time, capture->rate, capture->seconds_per_tick);
+    update_clock(&capture->clock, now, frames, capture->rate, capture->seconds_per_tick);
+    atomic_store_explicit(&capture->cadence_ppm, (int32_t)lround(capture->clock.ppm), memory_order_relaxed);
+    atomic_store_explicit(&capture->callbacks_millihz, (uint32_t)lround(capture->clock.callback_rate * 1000),
+                          memory_order_relaxed);
     uint64_t audible = 0;
     for (uint32_t i = 0; i < frames; ++i) {
         RTFrame frame = {left.samples[i * left.stride], right.samples[i * right.stride]};
@@ -314,25 +381,24 @@ static OSStatus input_proc(AudioObjectID device, const AudioTimeStamp *now,
         for (uint32_t r = 0; r < capture->count; ++r) rt_ring_write(capture->routes[r]->ring, frame);
     }
 
-    for (uint32_t r = 0; r < capture->count; ++r) {
-        RTRoute *route = capture->routes[r];
-        atomic_store_explicit(&route->capture_ppm, (int32_t)lround(capture->clock.ppm), memory_order_relaxed);
-        if (!capture->published) {
-            uint64_t host = host_time(in_time);
+    if (!capture->published) {
+        uint64_t host = host_time(in_time);
+        for (uint32_t r = 0; r < capture->count; ++r) {
+            RTRoute *route = capture->routes[r];
             uint64_t anchor = host ? host + (uint64_t)(route->lead / route->seconds_per_tick) : 0;
             atomic_store_explicit(&route->anchor, anchor, memory_order_relaxed);
             atomic_store_explicit(&route->ready, 1, memory_order_release);
         }
+        capture->published = true;
     }
-    capture->published = true;
     atomic_fetch_add_explicit(&capture->frames, frames, memory_order_relaxed);
     atomic_fetch_add_explicit(&capture->audible_frames, audible, memory_order_relaxed);
     return noErr;
 }
 
 OSStatus rt_route_register(AudioDeviceID device, RTRoute *route, AudioDeviceIOProcID *proc) {
-    return AudioDeviceCreateIOProcID(device, output_proc, route, proc);
+    return AudioDeviceCreateIOProcID(device, rt_route_io, route, proc);
 }
 OSStatus rt_capture_register(AudioDeviceID device, RTCapture *capture, AudioDeviceIOProcID *proc) {
-    return AudioDeviceCreateIOProcID(device, input_proc, capture, proc);
+    return AudioDeviceCreateIOProcID(device, rt_capture_io, capture, proc);
 }

@@ -21,10 +21,10 @@ uint32_t rt_ring_level(const RTRing *ring);
 uint64_t rt_ring_overflows(const RTRing *ring);
 uint64_t rt_ring_underruns(const RTRing *ring);
 
-typedef struct {
-    double ratio, phase, ppm;
-} RTResampler;
-RTResampler rt_resampler_init(double input_rate, double output_rate);
+typedef struct RTResampler RTResampler;
+RTResampler *rt_resampler_create(double input_rate, double output_rate);
+void rt_resampler_destroy(RTResampler *state);
+double rt_resampler_ppm(const RTResampler *state);
 void rt_resampler_adjust(RTResampler *state, double requested_ppm, double seconds);
 bool rt_resampler_read(RTResampler *state, RTRing *ring, RTFrame *frame);
 
@@ -38,9 +38,9 @@ void rt_gain_set(RTGain *gain, float target, uint32_t frames);
 float rt_gain_next(RTGain *gain);
 
 typedef struct {
-    uint32_t level;
+    uint32_t level, target_frames, filtered_frames;
     uint64_t overflows, underruns, resyncs;
-    int32_t drift_ppm;
+    int32_t output_ppm, correction_ppm;
     bool running;
 } RTRouteStats;
 
@@ -57,5 +57,14 @@ RTCapture *rt_capture_create(RTRoute *const *routes, uint32_t count, double rate
 void rt_capture_destroy(RTCapture *capture);
 uint64_t rt_capture_frames(const RTCapture *capture);
 uint64_t rt_capture_audible_frames(const RTCapture *capture);
+typedef struct { int32_t ppm; uint32_t callbacks_millihz; } RTCaptureCadence;
+RTCaptureCadence rt_capture_cadence(const RTCapture *capture);
 OSStatus rt_capture_register(AudioDeviceID device, RTCapture *capture, AudioDeviceIOProcID *proc);
+// Core Audio IOProcs, also usable with synthetic buffers and timestamps.
+OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
+                     const AudioBufferList *input, const AudioTimeStamp *in_time,
+                     AudioBufferList *output, const AudioTimeStamp *out_time, void *context);
+OSStatus rt_capture_io(AudioObjectID device, const AudioTimeStamp *now,
+                       const AudioBufferList *input, const AudioTimeStamp *in_time,
+                       AudioBufferList *output, const AudioTimeStamp *out_time, void *context);
 #endif

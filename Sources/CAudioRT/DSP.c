@@ -91,14 +91,53 @@ uint64_t rt_ring_underruns(const RTRing *ring) {
     return atomic_load_explicit(&ring->underruns, memory_order_relaxed);
 }
 
-RTResampler rt_resampler_init(double input_rate, double output_rate) {
-    return (RTResampler){.ratio = input_rate / output_rate};
+enum { phases = 256, past = RT_RESAMPLER_LOOKAHEAD - 2, taps = past + RT_RESAMPLER_LOOKAHEAD };
+
+struct RTResampler {
+    double ratio, phase, ppm;
+    uint32_t head;
+    bool have_history;
+    RTFrame history[2 * past];
+    float kernel[phases + 1][taps];
+};
+
+RTResampler *rt_resampler_create(double input_rate, double output_rate) {
+    if (!(input_rate >= 1000 && input_rate <= 768000 &&
+          output_rate >= 1000 && output_rate <= 768000)) return NULL;
+    RTResampler *state = calloc(1, sizeof(*state));
+    if (!state) return NULL;
+    state->ratio = input_rate / output_rate;
+
+    // Blackman-windowed sinc. Keep the cutoff below the lowest possible output Nyquist.
+    const double pi = acos(-1);
+    double bandwidth = fmin(1, 1 / (state->ratio * (1 + RT_RESAMPLER_MAX_PPM * 1e-6)));
+    for (uint32_t phase = 0; phase <= phases; ++phase) {
+        double coefficients[taps], sum = 0;
+        for (int i = 0; i < taps; ++i) {
+            double distance = i - past - (double)phase / phases;
+            double angle = pi * distance / (taps / 2);
+            double window = .42 + .5 * cos(angle) + .08 * cos(2 * angle);
+            double x = pi * bandwidth * distance;
+            coefficients[i] = window * bandwidth * (x == 0 ? 1 : sin(x) / x);
+            sum += coefficients[i];
+        }
+        for (uint32_t i = 0; i < taps; ++i) state->kernel[phase][i] = (float)(coefficients[i] / sum);
+    }
+    return state;
+}
+
+void rt_resampler_destroy(RTResampler *state) { free(state); }
+double rt_resampler_ppm(const RTResampler *state) { return state->ppm; }
+
+void rt_resampler_reset(RTResampler *state) {
+    state->phase = 0;
+    state->head = 0;
+    state->have_history = false;
 }
 
 void rt_resampler_adjust(RTResampler *state, double requested_ppm, double seconds) {
-    double target = fabs(requested_ppm) <= 8 ? 0 : requested_ppm;
-    target = fmax(-1500, fmin(1500, target));
-    double max_change = seconds * 300;
+    double target = fmax(-RT_RESAMPLER_MAX_PPM, fmin(RT_RESAMPLER_MAX_PPM, requested_ppm));
+    double max_change = seconds * 2000;
     state->ppm += fmax(-max_change, fmin(max_change, target - state->ppm));
 }
 
@@ -107,14 +146,51 @@ static RTFrame mix(RTFrame a, RTFrame b, float amount) {
                      a.right + (b.right - a.right) * amount};
 }
 
+static inline void convolve(RTFrame *result, const RTFrame *samples,
+                            const float *a, const float *b, float fraction, uint32_t count) {
+    float left = 0, right = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        float weight = a[i] + (b[i] - a[i]) * fraction;
+        left += samples[i].left * weight;
+        right += samples[i].right * weight;
+    }
+    result->left += left;
+    result->right += right;
+}
+
 bool rt_resampler_read(RTResampler *state, RTRing *ring, RTFrame *frame) {
     double next = state->phase + state->ratio * (1 + state->ppm * 1e-6);
     uint32_t advance = (uint32_t)next;
     uint64_t read = atomic_load_explicit(&ring->read, memory_order_relaxed);
-    uint32_t required = advance > 2 ? advance : 2;
+    uint32_t required = advance > RT_RESAMPLER_LOOKAHEAD ? advance : RT_RESAMPLER_LOOKAHEAD;
     if (available(ring, read) < required) return underrun(ring);
-    *frame = mix(ring->frames[read & ring->mask], ring->frames[(read + 1) & ring->mask],
-                 (float)state->phase);
+
+    uint32_t index = (uint32_t)read & ring->mask;
+    if (!state->have_history) {
+        for (uint32_t i = 0; i < 2 * past; ++i) state->history[i] = ring->frames[index];
+        state->have_history = true;
+    }
+    double position = state->phase * phases;
+    uint32_t phase = (uint32_t)position;
+    float fraction = (float)(position - phase);
+    const float *a = state->kernel[phase], *b = state->kernel[phase + 1];
+    *frame = (RTFrame){0};
+    convolve(frame, state->history + state->head, a, b, fraction, past);
+    uint32_t contiguous = ring->mask + 1 - index;
+    uint32_t first = contiguous < RT_RESAMPLER_LOOKAHEAD ? contiguous : RT_RESAMPLER_LOOKAHEAD;
+    convolve(frame, ring->frames + index, a + past, b + past, fraction, first);
+    if (first < RT_RESAMPLER_LOOKAHEAD) {
+        convolve(frame, ring->frames, a + past + first, b + past + first, fraction,
+                 RT_RESAMPLER_LOOKAHEAD - first);
+    }
+
+    // Copy the consumed samples before the producer can overwrite them.
+    uint32_t keep = advance < past ? advance : past;
+    for (uint32_t i = advance - keep; i < advance; ++i) {
+        RTFrame sample = ring->frames[(index + i) & ring->mask];
+        state->history[state->head] = state->history[state->head + past] = sample;
+        if (++state->head == past) state->head = 0;
+    }
     state->phase = next - advance;
     atomic_store_explicit(&ring->read, read + advance, memory_order_release);
     return true;
