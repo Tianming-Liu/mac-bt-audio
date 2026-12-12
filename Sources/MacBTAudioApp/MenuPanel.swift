@@ -167,6 +167,8 @@ private struct DeviceRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var settings: DevicePreferences { model.settings(for: device.uid) }
+    private var volume: Int { model.displayedVolume(uid: device.uid) }
+    private var muted: Bool { model.displayedMuted(uid: device.uid) }
     private var delay: Int { model.effectiveDelay(uid: device.uid) }
     private var maximumDelay: Int { DelayBaseline.maximumMilliseconds }
 
@@ -210,24 +212,25 @@ private struct DeviceRow: View {
             }
             HStack(spacing: 8) {
                 Button {
-                    model.setMuted(!settings.muted, uid: device.uid)
+                    model.setMuted(!muted, uid: device.uid)
                 } label: {
-                    Image(systemName: settings.muted ? "speaker.slash.fill" : "speaker.wave.2")
+                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2")
                         .frame(width: 24, height: 22)
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(settings.muted ? Color.accentColor : Color.secondary)
-                .help(settings.muted ? "取消静音" : "独立静音")
-                .accessibilityLabel(settings.muted ? "\(device.name) 取消静音" : "\(device.name) 独立静音")
-                Slider(value: Binding(get: { Double(settings.volume) },
+                .foregroundStyle(muted ? Color.accentColor : Color.secondary)
+                .help(muted ? "取消静音" : "静音")
+                .accessibilityLabel(muted ? "\(device.name) 取消静音" : "\(device.name) 静音")
+                Slider(value: Binding(get: { Double(volume) },
                                       set: { model.setVolume(Int($0.rounded()), uid: device.uid) }),
                        in: 0...100) { Text("\(device.name) 音量") }
                     .labelsHidden()
-                    .accessibilityValue("\(settings.volume)%")
-                Text("\(settings.volume)%").monospacedDigit()
+                    .accessibilityValue("\(volume)%")
+                Text("\(volume)%").monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(width: 37, alignment: .trailing)
             }
+            .disabled(model.isStarting)
             if showsDelay { delayControls }
         }
         .font(.callout)

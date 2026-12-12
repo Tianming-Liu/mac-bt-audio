@@ -59,6 +59,126 @@ private final class TestSession: SessionControlling {
     }
 }
 
+@MainActor
+private final class TestHardware {
+    var volume = 72
+    var muted = true
+    let canSetVolume: Bool
+    let canSetMute: Bool
+    var changes: [TestSession.Change] = []
+
+    init(canSetVolume: Bool = true, canSetMute: Bool = true) {
+        self.canSetVolume = canSetVolume
+        self.canSetMute = canSetMute
+    }
+
+    func status(for device: OutputDevice) -> OutputHardwareStatus {
+        OutputHardwareStatus(muted: muted, virtualMainVolume: Float(volume) / 100,
+                             mainVolumeScalar: nil, runningSomewhere: nil, streams: [],
+                             canSetVolume: canSetVolume, canSetMute: canSetMute)
+    }
+
+    func setVolume(_ volume: Int, device: OutputDevice) -> Bool {
+        changes.append(.volume(volume, device.id))
+        guard canSetVolume else { return false }
+        self.volume = volume
+        return true
+    }
+
+    func setMuted(_ muted: Bool, device: OutputDevice) -> Bool {
+        changes.append(.mute(muted, device.id))
+        guard canSetMute else { return false }
+        self.muted = muted
+        return true
+    }
+
+    func makeModel(store: PreferencesStore, session: TestSession) -> MenuModel {
+        MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
+                  hardwareStatus: status, setHardwareVolume: setVolume, setHardwareMute: setMuted)
+    }
+}
+
+@Test @MainActor func idleControlsUseHALWithoutChangingStartupGain() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let hardware = TestHardware()
+        let model = hardware.makeModel(store: store, session: session)
+        model.refreshDevices()
+        #expect(model.displayedVolume(uid: "headset") == 72)
+        #expect(model.displayedMuted(uid: "headset"))
+        model.setSelected(true, uid: "headset")
+        #expect(model.hardwareWarnings["headset"] == "系统已静音")
+
+        model.setVolume(50, uid: "headset")
+        model.setMuted(false, uid: "headset")
+
+        #expect(hardware.changes == [.volume(50, 2), .mute(false, 2)])
+        #expect(model.displayedVolume(uid: "headset") == 50)
+        #expect(!model.displayedMuted(uid: "headset"))
+        #expect(model.hardwareWarnings["headset"] == nil)
+        #expect(store.load().devices["headset"] == nil)
+        #expect(session.changes.isEmpty)
+
+        await model.start()?.value
+        #expect(model.isRunning)
+        #expect(session.changes == [.volume(100, 2), .mute(false, 2), .delay(nil, 2)])
+        #expect(model.displayedVolume(uid: "headset") == 100)
+        #expect(hardware.volume == 50)
+    }
+}
+
+@Test @MainActor func runningControlsPersistSoftwareGainAndStopRestoresHALDisplay() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let hardware = TestHardware()
+        let model = hardware.makeModel(store: store, session: session)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        await model.start()?.value
+
+        model.setVolume(35, uid: "headset")
+        model.setMuted(true, uid: "headset")
+
+        #expect(Array(session.changes.suffix(2)) == [.volume(35, 2), .mute(true, 2)])
+        #expect(store.load().devices["headset"] == DevicePreferences(volume: 35, muted: true))
+        #expect(hardware.changes.isEmpty)
+        #expect(model.displayedVolume(uid: "headset") == 35)
+        #expect(model.displayedMuted(uid: "headset"))
+
+        hardware.volume = 60
+        hardware.muted = false
+        model.stop()
+        #expect(model.displayedVolume(uid: "headset") == 60)
+        #expect(!model.displayedMuted(uid: "headset"))
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func idleControlsFallBackForEachUnsupportedProperty(canSetVolume: Bool) async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let hardware = TestHardware(canSetVolume: canSetVolume, canSetMute: false)
+        let model = hardware.makeModel(store: store, session: session)
+        model.refreshDevices()
+        #expect(model.displayedVolume(uid: "headset") == (canSetVolume ? 72 : 100))
+        #expect(!model.displayedMuted(uid: "headset"))
+
+        model.setVolume(44, uid: "headset")
+        model.setMuted(true, uid: "headset")
+
+        #expect(hardware.changes == (canSetVolume ? [.volume(44, 2)] : []))
+        #expect(model.displayedVolume(uid: "headset") == 44)
+        #expect(model.displayedMuted(uid: "headset"))
+        let expectedVolume = canSetVolume ? 100 : 44
+        #expect(store.load().devices["headset"] == DevicePreferences(volume: expectedVolume, muted: true))
+        #expect(session.changes.isEmpty)
+
+        model.setSelected(true, uid: "headset")
+        await model.start()?.value
+        #expect(session.changes == [.volume(expectedVolume, 2), .mute(true, 2), .delay(nil, 2)])
+    }
+}
+
 @Test @MainActor func permissionDeniedShowsGuidanceAndKeepsSelection() async throws {
     try await withPreferences { _, store in
         let session = TestSession()

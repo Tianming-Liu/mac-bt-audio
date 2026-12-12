@@ -28,6 +28,28 @@ final class MenuModel {
         case capture, other
     }
 
+    private struct HardwareLevels {
+        var volume: Int?
+        var muted: Bool?
+        var isVolumeLow: Bool
+        let canSetVolume: Bool
+        let canSetMute: Bool
+
+        init(_ hardware: OutputHardwareStatus) {
+            volume = hardware.volumePercent
+            muted = hardware.muted
+            isVolumeLow = (hardware.virtualMainVolume ?? hardware.mainVolumeScalar).map { $0 < 0.05 } ?? false
+            canSetVolume = hardware.canSetVolume
+            canSetMute = hardware.canSetMute
+        }
+
+        var warning: String? {
+            if muted == true { return "系统已静音" }
+            if isVolumeLow { return "系统音量低于 5%" }
+            return nil
+        }
+    }
+
     private let log = Logger(subsystem: "com.local.mac-bt-audio.app", category: "Sync")
     private(set) var devices: [OutputDevice] = []
     private(set) var isRunning = false
@@ -41,6 +63,7 @@ final class MenuModel {
     private var startupFailure: StartupFailure?
 
     private var preferences: Preferences
+    private var hardwareLevels: [String: HardwareLevels] = [:]
     private var runningIDs: [String: AudioDeviceID] = [:]
     private var runningBaselines: [String: Int] = [:]
     private var observation: OutputDeviceObservation?
@@ -50,20 +73,27 @@ final class MenuModel {
     private let session: any SessionControlling
     private let enumerate: () throws -> [OutputDevice]
     private let hardwareStatus: (OutputDevice) -> OutputHardwareStatus
+    private let setHardwareVolume: (Int, OutputDevice) -> Bool
+    private let setHardwareMute: (Bool, OutputDevice) -> Bool
 
     init(store: PreferencesStore = PreferencesStore(), session: any SessionControlling = AudioSession(),
          enumerate: @escaping () throws -> [OutputDevice] = OutputDevice.enumerate,
-         hardwareStatus: @escaping (OutputDevice) -> OutputHardwareStatus = { $0.hardwareStatus() }) {
+         hardwareStatus: @escaping (OutputDevice) -> OutputHardwareStatus = { $0.hardwareStatus() },
+         setHardwareVolume: @escaping (Int, OutputDevice) -> Bool = { $1.setHardwareVolume($0) },
+         setHardwareMute: @escaping (Bool, OutputDevice) -> Bool = { $1.setHardwareMuted($0) }) {
         self.store = store
         self.session = session
         self.enumerate = enumerate
         self.hardwareStatus = hardwareStatus
+        self.setHardwareVolume = setHardwareVolume
+        self.setHardwareMute = setHardwareMute
         self.preferences = store.load()
     }
 
     var selectedDevices: [OutputDevice] { devices.filter { isSelected($0.uid) } }
     var startupFailed: Bool { startupFailure != nil }
     var showsPrivacySettings: Bool { startupFailure == .capture || permissionHint != nil }
+    private var isIdle: Bool { !isRunning && !isStarting }
 
     func observeDevices() {
         guard observation == nil else { return }
@@ -90,7 +120,7 @@ final class MenuModel {
         do {
             var seen: Set<String> = []
             devices = try enumerate().filter { !$0.uid.isEmpty && seen.insert($0.uid).inserted }
-            refreshHardwareWarnings()
+            refreshHardwareLevels()
             return true
         } catch {
             message = "读取输出设备失败。\(error.localizedDescription)"
@@ -102,17 +132,31 @@ final class MenuModel {
         preferences.devices[uid] ?? DevicePreferences()
     }
 
+    func displayedVolume(uid: String) -> Int {
+        if isIdle, let hardware = hardwareLevels[uid], hardware.canSetVolume, let volume = hardware.volume {
+            return volume
+        }
+        return settings(for: uid).volume
+    }
+
+    func displayedMuted(uid: String) -> Bool {
+        if isIdle, let hardware = hardwareLevels[uid], hardware.canSetMute, let muted = hardware.muted {
+            return muted
+        }
+        return settings(for: uid).muted
+    }
+
     func isSelected(_ uid: String) -> Bool { preferences.selectedUIDs.contains(uid) }
 
     func setSelected(_ selected: Bool, uid: String) {
-        guard !isRunning, !isStarting, devices.contains(where: { $0.uid == uid }) else { return }
+        guard isIdle, devices.contains(where: { $0.uid == uid }) else { return }
         if selected {
             preferences.selectedUIDs.insert(uid)
         } else {
             preferences.selectedUIDs.remove(uid)
         }
         store.save(preferences)
-        refreshHardwareWarnings()
+        refreshHardwareLevels()
     }
 
     func effectiveDelay(uid: String) -> Int {
@@ -127,12 +171,34 @@ final class MenuModel {
     }
 
     func setVolume(_ volume: Int, uid: String) {
+        guard !isStarting else { return }
         let previous = settings(for: uid)
         let value = DevicePreferences(volume: volume, muted: previous.muted, delay: previous.delay)
+        if isIdle, hardwareLevels[uid]?.canSetVolume == true, let device = devices.first(where: { $0.uid == uid }) {
+            if setHardwareVolume(value.volume, device) {
+                // HAL can publish a successful write asynchronously. Show the requested value until the next refresh.
+                hardwareLevels[uid]?.volume = value.volume
+                hardwareLevels[uid]?.isVolumeLow = value.volume < 5
+            } else {
+                hardwareLevels[uid] = HardwareLevels(hardwareStatus(device))
+            }
+            refreshHardwareWarnings()
+            return
+        }
         update(value, uid: uid) { try session.setVolume(value.volume, device: $0) }
     }
 
     func setMuted(_ muted: Bool, uid: String) {
+        guard !isStarting else { return }
+        if isIdle, hardwareLevels[uid]?.canSetMute == true, let device = devices.first(where: { $0.uid == uid }) {
+            if setHardwareMute(muted, device) {
+                hardwareLevels[uid]?.muted = muted
+            } else {
+                hardwareLevels[uid] = HardwareLevels(hardwareStatus(device))
+            }
+            refreshHardwareWarnings()
+            return
+        }
         let previous = settings(for: uid)
         let value = DevicePreferences(volume: previous.volume, muted: muted, delay: previous.delay)
         update(value, uid: uid) { try session.setMuted(muted, device: $0) }
@@ -179,6 +245,7 @@ final class MenuModel {
         defer {
             isStarting = false
             startup = nil
+            if !isRunning { refreshHardwareLevels() }
         }
         let onInvalidation: (String) -> Void = { [weak self] reason in self?.sessionInvalidated(reason) }
         var outputs = initialOutputs
@@ -232,6 +299,7 @@ final class MenuModel {
         startup?.cancel()
         let issues = session.stop()
         clearRun()
+        if !isStarting { refreshHardwareLevels() }
         startupFailure = nil
         permissionHint = nil
         message = reportIssues && !issues.isEmpty ? "停止同步时遇到问题。\(issues.joined(separator: "。"))" : nil
@@ -271,15 +339,16 @@ final class MenuModel {
             : nil
     }
 
-    func refreshHardwareWarnings() {
+    private func refreshHardwareLevels() {
+        let outputs = isIdle ? devices : selectedDevices
+        hardwareLevels = Dictionary(uniqueKeysWithValues: outputs.map { ($0.uid, HardwareLevels(hardwareStatus($0))) })
+        refreshHardwareWarnings()
+    }
+
+    private func refreshHardwareWarnings() {
         var warnings: [String: String] = [:]
         for device in selectedDevices {
-            let hardware = hardwareStatus(device)
-            if hardware.muted == true {
-                warnings[device.uid] = "系统已静音"
-            } else if let volume = hardware.virtualMainVolume ?? hardware.mainVolumeScalar, volume < 0.05 {
-                warnings[device.uid] = "系统音量低于 5%"
-            }
+            warnings[device.uid] = hardwareLevels[device.uid]?.warning
         }
         hardwareWarnings = warnings
     }

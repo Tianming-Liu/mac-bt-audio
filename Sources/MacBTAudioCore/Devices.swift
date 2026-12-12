@@ -49,6 +49,20 @@ enum HAL {
         return value
     }
 
+    static func isSettable(_ id: AudioObjectID, _ property: AudioObjectPropertyAddress) -> Bool {
+        var property = property
+        var settable = DarwinBoolean(false)
+        return AudioObjectIsPropertySettable(id, &property, &settable) == noErr && settable.boolValue
+    }
+
+    static func write<T>(_ id: AudioObjectID, _ property: AudioObjectPropertyAddress, _ value: T) -> Bool {
+        guard isSettable(id, property) else { return false }
+        var property = property
+        return withUnsafeBytes(of: value) { bytes in
+            AudioObjectSetPropertyData(id, &property, 0, nil, UInt32(bytes.count), bytes.baseAddress!) == noErr
+        }
+    }
+
     static func readString(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> String {
         let value = try read(id, address(selector), Optional<Unmanaged<CFString>>.none)
         guard let value else { throw AudioFailure("CoreAudio 字符串为空（对象 \(id)）") }
@@ -274,9 +288,23 @@ public struct OutputDevice: Sendable {
         }
     }
 
+    private static let hardwareVolumeProperty = HAL.address(
+        kAudioHardwareServiceDeviceProperty_VirtualMainVolume, HAL.output)
+    private static let hardwareMuteProperty = HAL.address(kAudioDevicePropertyMute, HAL.output)
+
+    @discardableResult
+    public func setHardwareVolume(_ percent: Int) -> Bool {
+        HAL.write(id, Self.hardwareVolumeProperty, Float32(min(100, max(0, percent))) / 100)
+    }
+
+    @discardableResult
+    public func setHardwareMuted(_ muted: Bool) -> Bool {
+        HAL.write(id, Self.hardwareMuteProperty, UInt32(muted ? 1 : 0))
+    }
+
     public func hardwareStatus() -> OutputHardwareStatus {
-        let mute = try? HAL.read(id, HAL.address(kAudioDevicePropertyMute, HAL.output), UInt32(0))
-        let virtualVolume = try? HAL.read(id, HAL.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, HAL.output), Float32(0))
+        let mute = try? HAL.read(id, Self.hardwareMuteProperty, UInt32(0))
+        let virtualVolume = try? HAL.read(id, Self.hardwareVolumeProperty, Float32(0))
         let volume = try? HAL.read(id, HAL.address(kAudioDevicePropertyVolumeScalar, HAL.output), Float32(0))
         let running = try? HAL.read(id, HAL.address(kAudioDevicePropertyDeviceIsRunningSomewhere), UInt32(0))
         let active = streams.map { stream in
@@ -285,7 +313,9 @@ public struct OutputDevice: Sendable {
         }
         return OutputHardwareStatus(muted: mute.map { $0 != 0 }, virtualMainVolume: virtualVolume,
                                     mainVolumeScalar: volume, runningSomewhere: running.map { $0 != 0 },
-                                    streams: active)
+                                    streams: active,
+                                    canSetVolume: HAL.isSettable(id, Self.hardwareVolumeProperty),
+                                    canSetMute: HAL.isSettable(id, Self.hardwareMuteProperty))
     }
 }
 
@@ -299,6 +329,23 @@ public struct OutputHardwareStatus: Sendable {
     public let virtualMainVolume, mainVolumeScalar: Float?
     public let runningSomewhere: Bool?
     public let streams: [Stream]
+    public let canSetVolume, canSetMute: Bool
+
+    public var volumePercent: Int? {
+        guard let virtualMainVolume, virtualMainVolume.isFinite else { return nil }
+        return Int((min(1, max(0, virtualMainVolume)) * 100).rounded())
+    }
+
+    init(muted: Bool?, virtualMainVolume: Float?, mainVolumeScalar: Float?, runningSomewhere: Bool?,
+         streams: [Stream], canSetVolume: Bool = false, canSetMute: Bool = false) {
+        self.muted = muted
+        self.virtualMainVolume = virtualMainVolume
+        self.mainVolumeScalar = mainVolumeScalar
+        self.runningSomewhere = runningSomewhere
+        self.streams = streams
+        self.canSetVolume = canSetVolume
+        self.canSetMute = canSetMute
+    }
 }
 
 struct OutputStreamSnapshot: Equatable {
