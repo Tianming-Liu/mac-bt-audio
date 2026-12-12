@@ -49,6 +49,8 @@ struct RTRoute {
     bool started;
 
     _Atomic uint64_t anchor, resyncs;
+    _Atomic uint64_t output_callbacks, output_frames, output_audible_frames;
+    _Atomic uint32_t peak_bits;
     _Atomic uint32_t volume, delay_ms, ready, running;
     _Atomic int32_t output_ppm, correction_ppm;
     _Atomic uint32_t target_frames, filtered_frames;
@@ -115,6 +117,10 @@ RTRoute *rt_route_create(double output_rate, uint32_t initial_ms, uint32_t left,
     route->fade_frames = (uint32_t)lround(output_rate * .01);
     atomic_init(&route->anchor, 0);
     atomic_init(&route->resyncs, 0);
+    atomic_init(&route->output_callbacks, 0);
+    atomic_init(&route->output_frames, 0);
+    atomic_init(&route->output_audible_frames, 0);
+    atomic_init(&route->peak_bits, 0);
     atomic_init(&route->volume, 100);
     atomic_init(&route->delay_ms, initial_ms);
     atomic_init(&route->ready, 0);
@@ -161,11 +167,18 @@ void rt_route_set_delay(RTRoute *route, uint32_t milliseconds) {
 }
 
 RTRouteStats rt_route_stats(const RTRoute *route) {
+    uint32_t peak_bits = atomic_load_explicit(&route->peak_bits, memory_order_relaxed);
+    float peak;
+    memcpy(&peak, &peak_bits, sizeof(peak));
     return (RTRouteStats){
         .level = route->ring ? rt_ring_level(route->ring) : 0,
         .overflows = route->ring ? rt_ring_overflows(route->ring) : 0,
         .underruns = route->ring ? rt_ring_underruns(route->ring) : 0,
         .resyncs = atomic_load_explicit(&route->resyncs, memory_order_relaxed),
+        .output_callbacks = atomic_load_explicit(&route->output_callbacks, memory_order_relaxed),
+        .output_frames = atomic_load_explicit(&route->output_frames, memory_order_relaxed),
+        .output_audible_frames = atomic_load_explicit(&route->output_audible_frames, memory_order_relaxed),
+        .peak = peak,
         .output_ppm = atomic_load_explicit(&route->output_ppm, memory_order_relaxed),
         .correction_ppm = atomic_load_explicit(&route->correction_ppm, memory_order_relaxed),
         .target_frames = atomic_load_explicit(&route->target_frames, memory_order_relaxed),
@@ -327,9 +340,11 @@ OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
                             const AudioBufferList *input, const AudioTimeStamp *in_time,
                             AudioBufferList *output, const AudioTimeStamp *out_time, void *context) {
     RTRoute *route = context;
+    atomic_fetch_add_explicit(&route->output_callbacks, 1, memory_order_relaxed);
     if (!output) return noErr;
     PCMBlock block = inspect_buffers(output, route->left, route->right, true, &route->buffers);
     uint32_t frames = block.frames;
+    atomic_fetch_add_explicit(&route->output_frames, frames, memory_order_relaxed);
     if (!frames || !atomic_load_explicit(&route->ready, memory_order_acquire)) return noErr;
     update_clock(&route->clock, now, frames, route->rate, route->seconds_per_tick);
     atomic_store_explicit(&route->output_ppm, (int32_t)lround(route->clock.ppm), memory_order_relaxed);
@@ -338,6 +353,9 @@ OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
                 route->fade_frames);
     rt_delay_set(route->delay, atomic_load_explicit(&route->delay_ms, memory_order_relaxed));
     uint32_t start = prepare_output(route, out_time, frames);
+    uint64_t audible = 0;
+    float peak = 0;
+    bool stereo = left.samples != right.samples;
     for (uint32_t i = 0; i < frames; ++i) {
         RTFrame frame = {0};
         if (i >= start && route->started) {
@@ -359,12 +377,18 @@ OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
             frame = (RTFrame){route->last.left * scale, route->last.right * scale};
             if (!route->tail) route->last = (RTFrame){0};
         }
-        if (left.samples) {
-            left.samples[i * left.stride] = left.samples == right.samples ?
-                .5f * (frame.left + frame.right) : frame.left;
-        }
-        if (right.samples && right.samples != left.samples) right.samples[i * right.stride] = frame.right;
+        if (!stereo) frame = (RTFrame){.5f * (frame.left + frame.right), 0};
+        left.samples[i * left.stride] = frame.left;
+        if (stereo) right.samples[i * right.stride] = frame.right;
+        audible += (frame.left != 0 || frame.right != 0);
+        peak = fmaxf(peak, fmaxf(fabsf(frame.left), fabsf(frame.right)));
     }
+    atomic_fetch_add_explicit(&route->output_audible_frames, audible, memory_order_relaxed);
+    // Positive Float32 bit patterns are ordered by amplitude. This IOProc is the only writer.
+    uint32_t peak_bits;
+    memcpy(&peak_bits, &peak, sizeof(peak_bits));
+    if (peak_bits > atomic_load_explicit(&route->peak_bits, memory_order_relaxed))
+        atomic_store_explicit(&route->peak_bits, peak_bits, memory_order_relaxed);
     return noErr;
 }
 

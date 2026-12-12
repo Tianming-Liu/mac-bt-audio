@@ -46,6 +46,8 @@ typedef struct {
 typedef struct {
     uint32_t level, target_frames, filtered_frames;
     uint64_t overflows, underruns, resyncs;
+    uint64_t output_callbacks, output_frames, output_audible_frames;
+    float peak;
     int32_t output_ppm, correction_ppm;
     bool running;
     RTBufferStats buffers;

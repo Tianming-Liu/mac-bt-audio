@@ -1,3 +1,4 @@
+import AudioToolbox
 import CAudioRT
 import CoreAudio
 import Foundation
@@ -272,6 +273,32 @@ public struct OutputDevice: Sendable {
                                         description: "流 \(stream) 虚拟 \(HAL.describeFormat(format))\(physicalDescription)")
         }
     }
+
+    func hardwareStatus() -> OutputHardwareStatus {
+        let mute = try? HAL.read(id, HAL.address(kAudioDevicePropertyMute, HAL.output), UInt32(0))
+        let virtualVolume = try? HAL.read(id, HAL.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, HAL.output), Float32(0))
+        let volume = try? HAL.read(id, HAL.address(kAudioDevicePropertyVolumeScalar, HAL.output), Float32(0))
+        let running = try? HAL.read(id, HAL.address(kAudioDevicePropertyDeviceIsRunningSomewhere), UInt32(0))
+        let active = streams.map { stream in
+            let value = try? HAL.read(stream, HAL.address(kAudioStreamPropertyIsActive), UInt32(0))
+            return OutputHardwareStatus.Stream(id: stream, active: value.map { $0 != 0 })
+        }
+        return OutputHardwareStatus(muted: mute.map { $0 != 0 }, virtualMainVolume: virtualVolume,
+                                    mainVolumeScalar: volume, runningSomewhere: running.map { $0 != 0 },
+                                    streams: active)
+    }
+}
+
+public struct OutputHardwareStatus: Sendable {
+    public struct Stream: Sendable {
+        public let id: AudioStreamID
+        public let active: Bool?
+    }
+
+    public let muted: Bool?
+    public let virtualMainVolume, mainVolumeScalar: Float?
+    public let runningSomewhere: Bool?
+    public let streams: [Stream]
 }
 
 struct OutputStreamSnapshot {

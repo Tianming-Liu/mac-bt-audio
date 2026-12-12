@@ -83,9 +83,17 @@ func stereoIOPreservesChannels(inputPlanar: Bool, outputPlanar: Bool) throws {
     #expect(stats.buffers.buffers == (outputPlanar ? 2 : 1))
     #expect(stats.buffers.left_stride == stride && stats.buffers.right_stride == stride)
     #expect(stats.buffers.frames == frames && stats.buffers.invalid_callbacks == 0)
+    #expect(stats.output_callbacks == 16)
+    #expect(stats.output_frames == UInt64(frames) * 16)
+    #expect(stats.output_audible_frames >= UInt64(frames))
+    #expect(stats.output_audible_frames < stats.output_frames)
+    #expect(abs(stats.peak - 0.625) < 0.0001)
     rendered[0].mDataByteSize -= 1
     _ = rt_route_io(0, nil, nil, nil, rendered.unsafeMutablePointer, nil, routeContext)
     #expect(rt_route_stats(route).level == stats.level)
     #expect(rt_route_stats(route).buffers.invalid_callbacks == 1)
+    #expect(rt_route_stats(route).output_callbacks == 17)
+    #expect(rt_route_stats(route).output_frames == stats.output_frames)
+    #expect(rt_route_stats(route).output_audible_frames == stats.output_audible_frames)
     #expect(output[0] == 0 && right[0] == 0)
 }

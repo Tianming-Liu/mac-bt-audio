@@ -31,6 +31,9 @@ public struct RouteStatus: Sendable {
     public let ringMilliseconds, filteredRingMilliseconds, targetRingMilliseconds: Double
     public let underruns, overflows, resyncs: UInt64
     public let running: Bool
+    public let outputCallbacks, outputFrames, outputAudibleFrames: UInt64
+    public let peak: Float
+    public let hardware: OutputHardwareStatus
 }
 
 public struct CaptureStatus: Sendable {
@@ -506,7 +509,10 @@ public final class AudioSession {
                                filteredRingMilliseconds: Double(stats.filtered_frames) * millisecondsPerFrame,
                                targetRingMilliseconds: Double(stats.target_frames) * millisecondsPerFrame,
                                underruns: stats.underruns, overflows: stats.overflows,
-                               resyncs: stats.resyncs, running: stats.running)
+                               resyncs: stats.resyncs, running: stats.running,
+                               outputCallbacks: stats.output_callbacks, outputFrames: stats.output_frames,
+                               outputAudibleFrames: stats.output_audible_frames, peak: stats.peak,
+                               hardware: route.device.hardwareStatus())
         }
     }
 

@@ -235,11 +235,21 @@ private final class Console {
         }
         for row in rows {
             showPCM("设备 \(row.device.id)", formats: row.formats, buffers: row.buffers)
+            emit("设备 \(row.device.id) output_callbacks=\(row.outputCallbacks) output_frames=\(row.outputFrames) output_audible_frames=\(row.outputAudibleFrames) peak=\(decimal(Double(row.peak), 6))（会话峰值）")
+            let hardware = row.hardware
+            let virtualVolume = hardware.virtualMainVolume.map { decimal(Double($0), 4) } ?? "不可用"
+            let mainVolume = hardware.mainVolumeScalar.map { decimal(Double($0), 4) } ?? "不可用"
+            let streams = hardware.streams.map { "\($0.id)=\(halFlag($0.active))" }.joined(separator: ", ")
+            emit("设备 \(row.device.id) HAL Mute=\(halFlag(hardware.muted)) VirtualMainVolume=\(virtualVolume) MainVolumeScalar=\(mainVolume) DeviceIsRunningSomewhere=\(halFlag(hardware.runningSomewhere)) StreamIsActive=[\(streams)]")
         }
         let levels = rows.filter(\.running).map(\.filteredRingMilliseconds)
         if levels.count > 1, let min = levels.min(), let max = levels.max() {
             emit("运行路由间平滑水位差 \(decimal(max - min)) ms")
         }
+    }
+
+    private func halFlag(_ value: Bool?) -> String {
+        value.map { $0 ? "1" : "0" } ?? "不可用"
     }
 
     private func showPCM(_ label: String, formats: [String], buffers: PCMBufferStatus) {
