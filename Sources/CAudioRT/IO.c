@@ -11,7 +11,31 @@ typedef struct {
     double ppm, callback_rate;
 } Clock;
 
+typedef struct {
+    _Atomic uint32_t buffers, frames, left_stride, right_stride;
+    _Atomic uint64_t invalid_callbacks;
+} BufferMonitor;
+
+static void init_monitor(BufferMonitor *monitor) {
+    atomic_init(&monitor->buffers, 0);
+    atomic_init(&monitor->frames, 0);
+    atomic_init(&monitor->left_stride, 0);
+    atomic_init(&monitor->right_stride, 0);
+    atomic_init(&monitor->invalid_callbacks, 0);
+}
+
+static RTBufferStats read_monitor(const BufferMonitor *monitor) {
+    return (RTBufferStats){
+        .buffers = atomic_load_explicit(&monitor->buffers, memory_order_relaxed),
+        .frames = atomic_load_explicit(&monitor->frames, memory_order_relaxed),
+        .left_stride = atomic_load_explicit(&monitor->left_stride, memory_order_relaxed),
+        .right_stride = atomic_load_explicit(&monitor->right_stride, memory_order_relaxed),
+        .invalid_callbacks = atomic_load_explicit(&monitor->invalid_callbacks, memory_order_relaxed),
+    };
+}
+
 struct RTRoute {
+    BufferMonitor buffers;
     RTRing *ring;
     RTDelay *delay;
     RTResampler *resampler;
@@ -31,6 +55,7 @@ struct RTRoute {
 };
 
 struct RTCapture {
+    BufferMonitor buffers;
     Clock clock;
     double rate, seconds_per_tick;
     uint32_t count;
@@ -77,6 +102,7 @@ static void update_clock(Clock *clock, const AudioTimeStamp *now, uint32_t frame
 RTRoute *rt_route_create(double output_rate, uint32_t initial_ms, uint32_t left, uint32_t right) {
     RTRoute *route = calloc(1, sizeof(*route));
     if (!route) return NULL;
+    init_monitor(&route->buffers);
     route->seconds_per_tick = seconds_per_tick();
     route->delay = rt_delay_create(output_rate, initial_ms);
     if (!route->delay || route->seconds_per_tick <= 0) {
@@ -145,34 +171,51 @@ RTRouteStats rt_route_stats(const RTRoute *route) {
         .target_frames = atomic_load_explicit(&route->target_frames, memory_order_relaxed),
         .filtered_frames = atomic_load_explicit(&route->filtered_frames, memory_order_relaxed),
         .running = atomic_load_explicit(&route->running, memory_order_relaxed),
+        .buffers = read_monitor(&route->buffers),
     };
 }
 
-typedef struct { float *samples; uint32_t stride; } Channel;
+typedef struct { float *samples; uint32_t stride, frames; } Channel;
+typedef struct { Channel left, right; uint32_t frames; } PCMBlock;
 
-static Channel channel(const AudioBufferList *buffers, uint32_t index) {
-    for (uint32_t i = 0; i < buffers->mNumberBuffers; ++i) {
-        const AudioBuffer *buffer = &buffers->mBuffers[i];
-        if (index < buffer->mNumberChannels) {
-            if (!buffer->mData || buffer->mDataByteSize / sizeof(float) < buffer->mNumberChannels) break;
-            return (Channel){(float *)buffer->mData + index, buffer->mNumberChannels};
+static PCMBlock inspect_buffers(const AudioBufferList *list, uint32_t left, uint32_t right,
+                                bool output, BufferMonitor *monitor) {
+    PCMBlock block = {0};
+    uint64_t channel = 0;
+    bool invalid = false;
+    for (uint32_t i = 0; i < list->mNumberBuffers; ++i) {
+        const AudioBuffer *buffer = &list->mBuffers[i];
+        uint64_t start = channel;
+        channel += buffer->mNumberChannels;
+        if (!buffer->mData) continue; // Core Audio supplies a null pointer for disabled streams.
+        if (output) memset(buffer->mData, 0, buffer->mDataByteSize);
+        if (!buffer->mDataByteSize) continue;
+        uint64_t frame_bytes = (uint64_t)buffer->mNumberChannels * sizeof(float);
+        if (!frame_bytes || buffer->mDataByteSize % frame_bytes ||
+            (uintptr_t)buffer->mData % _Alignof(float)) {
+            invalid = true;
+            continue;
         }
-        index -= buffer->mNumberChannels;
+        uint32_t frames = (uint32_t)(buffer->mDataByteSize / frame_bytes);
+        float *samples = buffer->mData;
+        if (left >= start && left < channel)
+            block.left = (Channel){samples + (left - start), buffer->mNumberChannels, frames};
+        if (right >= start && right < channel)
+            block.right = (Channel){samples + (right - start), buffer->mNumberChannels, frames};
     }
-    return (Channel){0};
-}
 
-static uint32_t buffer_frames(const AudioBufferList *buffers, bool clear) {
-    uint32_t frames = UINT32_MAX;
-    for (uint32_t i = 0; i < buffers->mNumberBuffers; ++i) {
-        const AudioBuffer *buffer = &buffers->mBuffers[i];
-        if (clear && buffer->mData) memset(buffer->mData, 0, buffer->mDataByteSize);
-        if (buffer->mNumberChannels && buffer->mData) {
-            uint32_t length = buffer->mDataByteSize / sizeof(float) / buffer->mNumberChannels;
-            if (length < frames) frames = length;
-        }
+    // The tap is stereo. A mono output intentionally maps both sides to the same channel.
+    if (invalid || (!output && channel != 2) || !block.left.samples || !block.right.samples ||
+        block.left.frames != block.right.frames || (left != right && block.left.samples == block.right.samples)) {
+        atomic_fetch_add_explicit(&monitor->invalid_callbacks, 1, memory_order_relaxed);
+    } else {
+        block.frames = block.left.frames;
     }
-    return frames == UINT32_MAX ? 0 : frames;
+    atomic_store_explicit(&monitor->buffers, list->mNumberBuffers, memory_order_relaxed);
+    atomic_store_explicit(&monitor->frames, block.frames, memory_order_relaxed);
+    atomic_store_explicit(&monitor->left_stride, block.left.stride, memory_order_relaxed);
+    atomic_store_explicit(&monitor->right_stride, block.right.stride, memory_order_relaxed);
+    return block;
 }
 
 static void reset_playback(RTRoute *route) {
@@ -285,12 +328,12 @@ OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
                             AudioBufferList *output, const AudioTimeStamp *out_time, void *context) {
     RTRoute *route = context;
     if (!output) return noErr;
-    uint32_t frames = buffer_frames(output, true);
+    PCMBlock block = inspect_buffers(output, route->left, route->right, true, &route->buffers);
+    uint32_t frames = block.frames;
     if (!frames || !atomic_load_explicit(&route->ready, memory_order_acquire)) return noErr;
     update_clock(&route->clock, now, frames, route->rate, route->seconds_per_tick);
     atomic_store_explicit(&route->output_ppm, (int32_t)lround(route->clock.ppm), memory_order_relaxed);
-    Channel left = channel(output, route->left);
-    Channel right = channel(output, route->right);
+    Channel left = block.left, right = block.right;
     rt_gain_set(&route->gain, atomic_load_explicit(&route->volume, memory_order_relaxed) / 100.f,
                 route->fade_frames);
     rt_delay_set(route->delay, atomic_load_explicit(&route->delay_ms, memory_order_relaxed));
@@ -328,6 +371,7 @@ OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
 RTCapture *rt_capture_create(RTRoute *const *routes, uint32_t count, double rate) {
     RTCapture *capture = calloc(1, sizeof(*capture) + count * sizeof(*routes));
     if (!capture) return NULL;
+    init_monitor(&capture->buffers);
     capture->seconds_per_tick = seconds_per_tick();
     if (capture->seconds_per_tick <= 0) {
         rt_capture_destroy(capture);
@@ -358,17 +402,19 @@ RTCaptureCadence rt_capture_cadence(const RTCapture *capture) {
     };
 }
 
+RTBufferStats rt_capture_buffers(const RTCapture *capture) {
+    return read_monitor(&capture->buffers);
+}
+
 OSStatus rt_capture_io(AudioObjectID device, const AudioTimeStamp *now,
                            const AudioBufferList *input, const AudioTimeStamp *in_time,
                            AudioBufferList *output, const AudioTimeStamp *out_time, void *context) {
     RTCapture *capture = context;
     if (!input) return noErr;
-    uint32_t frames = buffer_frames(input, false);
+    PCMBlock block = inspect_buffers(input, 0, 1, false, &capture->buffers);
+    uint32_t frames = block.frames;
     if (!frames) return noErr;
-    Channel left = channel(input, 0);
-    Channel right = channel(input, 1);
-    if (!left.samples) return noErr;
-    if (!right.samples) right = left;
+    Channel left = block.left, right = block.right;
 
     update_clock(&capture->clock, now, frames, capture->rate, capture->seconds_per_tick);
     atomic_store_explicit(&capture->cadence_ppm, (int32_t)lround(capture->clock.ppm), memory_order_relaxed);

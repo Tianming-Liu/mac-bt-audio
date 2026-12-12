@@ -147,11 +147,11 @@ func downsamplingSineQuality(frequency: Double) throws {
     #expect(10 * log10(linearError / error) > 40)
 }
 
-@Test(arguments: [0, 1, 300])
-func delayImpulse(ms: Int) throws {
-    let delay = try #require(rt_delay_create(48_000, UInt32(ms)))
+@Test(arguments: [(48_000, 0), (48_000, 1), (48_000, 500), (44_100, 500), (44_100, 501)])
+func delayImpulse(rate: Int, ms: Int) throws {
+    let delay = try #require(rt_delay_create(Double(rate), UInt32(ms)))
     defer { rt_delay_destroy(delay) }
-    let impulse = ms * 48
+    let impulse = Int((Double(min(ms, 500) * rate) / 1000).rounded())
     var detected: [Int] = []
     for frame in 0...(impulse + 2) {
         let output = rt_delay_process(delay, stereo(frame == 0 ? 1 : 0))
@@ -167,14 +167,17 @@ func delayImpulse(ms: Int) throws {
     let delay = try #require(rt_delay_create(1000, 0))
     defer { rt_delay_destroy(delay) }
     for frame in 0..<20 { _ = rt_delay_process(delay, stereo(Float(frame))) }
-    rt_delay_set(delay, 10)
     for step in 1...10 {
+        rt_delay_set(delay, 10)
         let value = Float(19 + step)
         let output = rt_delay_process(delay, stereo(value))
         #expect(abs(output.left - (value - Float(step))) < 0.001)
         #expect(output.right == -output.left)
     }
-    #expect(rt_delay_process(delay, stereo(30)).left == 20)
+    for value in 30...1100 {
+        rt_delay_set(delay, 10)
+        #expect(rt_delay_process(delay, stereo(Float(value))).left == Float(value - 10))
+    }
 }
 
 @Test func gainRampAndMute() {

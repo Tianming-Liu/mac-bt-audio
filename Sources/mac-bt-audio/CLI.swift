@@ -20,7 +20,7 @@ private let commands = """
 交互命令
   volume <ID> <0-100>     设置单路音量
   mute <ID> / unmute <ID> 独立静音或恢复
-  delay <ID> <0-300>      设置单路额外延迟（ms）
+  delay <ID> <0-\(DelayBaseline.maximumMilliseconds)>      设置单路额外延迟（ms）
   delay <ID> auto         恢复自动延迟
   status                  查看路由状态
   help                    显示命令
@@ -106,7 +106,7 @@ private final class Console {
         for status in session.statuses {
             emit("\(status.device.id)\t\(decimal(status.device.latency.totalMilliseconds))\t\(status.baseline.milliseconds)")
             if status.baseline.clipped {
-                writeError("设备 \(status.device.id) 的自动延迟超过 300 ms，已限制为 300 ms，可能仍存在时间差。")
+                writeError("设备 \(status.device.id) 的自动延迟超过 \(DelayBaseline.maximumMilliseconds) ms，已限制为 \(DelayBaseline.maximumMilliseconds) ms，可能仍存在时间差。")
             }
         }
         emit(commands)
@@ -204,7 +204,7 @@ private final class Console {
                     let baseline = session.statuses.first { $0.device.id == id }?.baseline.milliseconds ?? 0
                     emit("设备 \(id) 已恢复自动延迟 \(baseline) ms")
                 } else {
-                    guard let value = Int(parts[2]) else { throw CommandError("延迟应为 0–300 的整数或 auto") }
+                    guard let value = Int(parts[2]) else { throw CommandError("延迟应为 0–\(DelayBaseline.maximumMilliseconds) 的整数或 auto") }
                     try session.setDelay(value, device: id)
                     emit("设备 \(id) 额外延迟已设为 \(value) ms")
                 }
@@ -225,6 +225,7 @@ private final class Console {
             let measured = capture.measuredSampleRate.map { decimal($0) + " Hz" } ?? "待采样"
             let cadence = capture.callbacksPerSecond.map { decimal($0) + " 次/秒" } ?? "待采样"
             emit("采集标称 \(decimal(capture.sampleRate, 0)) Hz，实测 \(measured)，回调 \(cadence)，累计 \(capture.frames) 帧，非零 \(capture.audibleFrames) 帧")
+            showPCM("采集", formats: capture.formats, buffers: capture.buffers)
         }
         emit("ID\tHz\t基线 ms\t当前 ms\t模式\t音量\t帧率差 ppm\t校正 ppm\t水位帧/ms\t平滑/目标 ms\t欠载\t溢出\t重同步\t状态")
         let rows = session.statuses
@@ -232,10 +233,18 @@ private final class Console {
             let volume = "\(row.volume)%\(row.muted ? "（静音）" : "")"
             emit("\(row.device.id)\t\(decimal(row.device.sampleRate, 0))\t\(row.baseline.milliseconds)\t\(row.delayMilliseconds)\t\(row.automatic ? "自动" : "手动")\t\(volume)\t\(row.driftPPM)\t\(row.correctionPPM)\t\(row.ringFrames)/\(decimal(row.ringMilliseconds))\t\(decimal(row.filteredRingMilliseconds))/\(decimal(row.targetRingMilliseconds))\t\(row.underruns)\t\(row.overflows)\t\(row.resyncs)\t\(row.running ? "运行" : "预填充")")
         }
+        for row in rows {
+            showPCM("设备 \(row.device.id)", formats: row.formats, buffers: row.buffers)
+        }
         let levels = rows.filter(\.running).map(\.filteredRingMilliseconds)
         if levels.count > 1, let min = levels.min(), let max = levels.max() {
             emit("运行路由间平滑水位差 \(decimal(max - min)) ms")
         }
+    }
+
+    private func showPCM(_ label: String, formats: [String], buffers: PCMBufferStatus) {
+        for format in formats { emit("\(label) \(format)") }
+        emit("\(label) ABL \(buffers.count) 缓冲区、\(buffers.frames) 帧、左右步幅 \(buffers.leftStride)/\(buffers.rightStride) 样本、无效回调 \(buffers.invalidCallbacks)")
     }
 
     private func finish(_ status: Int32) -> Never {

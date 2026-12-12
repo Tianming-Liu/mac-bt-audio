@@ -1,3 +1,4 @@
+import CAudioRT
 import CoreAudio
 import Foundation
 
@@ -108,15 +109,30 @@ enum HAL {
     static func validateFloat(_ format: AudioStreamBasicDescription, rate: Double) throws {
         let flags = format.mFormatFlags
         let planar = flags & kAudioFormatFlagIsNonInterleaved != 0
-        let stride = planar ? 4 : 4 * format.mChannelsPerFrame
+        let stride = planar ? 4 : 4 * UInt64(format.mChannelsPerFrame)
         guard format.mFormatID == kAudioFormatLinearPCM,
               flags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked) == (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked),
-              flags & kAudioFormatFlagIsBigEndian == 0,
+              flags & (kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsSignedInteger) == 0,
               format.mBitsPerChannel == 32, format.mFramesPerPacket == 1,
-              format.mChannelsPerFrame > 0, format.mBytesPerFrame == stride,
+              format.mChannelsPerFrame > 0, UInt64(format.mBytesPerFrame) == stride,
+              format.mBytesPerPacket == format.mBytesPerFrame,
               format.mSampleRate == rate else {
-            throw AudioFailure("实时引擎需要与标称采样率一致的原生 Float32 PCM")
+            throw AudioFailure("实时引擎需要与标称采样率一致的原生 Float32 PCM（当前格式 \(describeFormat(format))）")
         }
+    }
+
+    static func describeFormat(_ format: AudioStreamBasicDescription) -> String {
+        let flags = format.mFormatFlags
+        let sampleType: String
+        switch (format.mFormatID, flags & kAudioFormatFlagIsFloat != 0, flags & kAudioFormatFlagIsSignedInteger != 0) {
+        case (kAudioFormatLinearPCM, true, _): sampleType = "Float"
+        case (kAudioFormatLinearPCM, false, true): sampleType = "Int"
+        case (kAudioFormatLinearPCM, false, false): sampleType = "UInt"
+        default: sampleType = "format 0x" + String(format.mFormatID, radix: 16) + " / "
+        }
+        let layout = flags & kAudioFormatFlagIsNonInterleaved != 0 ? "planar" : "interleaved"
+        let rate = String(format: "%.0f", format.mSampleRate)
+        return "\(rate) Hz \(sampleType)\(format.mBitsPerChannel) \(format.mChannelsPerFrame)ch \(layout) \(format.mBytesPerFrame) B/frame flags=0x\(String(flags, radix: 16))"
     }
 }
 
@@ -203,19 +219,23 @@ public struct OutputDevice: Sendable {
         }
     }
 
-    func validateFormat() throws {
+    func validatedFormats() throws -> [String] {
         guard (1000...768000).contains(sampleRate), !streams.isEmpty else {
             throw AudioFailure("设备 \(id) 的输出格式或采样率不可用")
         }
-        for stream in streams {
+        return try streams.map { stream in
             let format = try HAL.read(stream, HAL.address(kAudioStreamPropertyVirtualFormat), AudioStreamBasicDescription())
             do { try HAL.validateFloat(format, rate: sampleRate) }
             catch { throw AudioFailure("设备 \(id)（\(name)）\(error.localizedDescription)") }
+            let physical = try? HAL.read(stream, HAL.address(kAudioStreamPropertyPhysicalFormat), AudioStreamBasicDescription())
+            let physicalDescription = physical.map { "，物理 \(HAL.describeFormat($0))" } ?? ""
+            return "流 \(stream) 虚拟 \(HAL.describeFormat(format))\(physicalDescription)"
         }
     }
 }
 
 public struct DelayBaseline: Equatable, Sendable {
+    public static let maximumMilliseconds = Int(RT_DELAY_MAX_MS)
     public let milliseconds: Int
     public let clipped: Bool
 
@@ -224,7 +244,8 @@ public struct DelayBaseline: Equatable, Sendable {
         let maximum = latencies.max() ?? 0
         return latencies.map { latency in
             let difference = maximum - latency
-            return Self(milliseconds: Int(min(300, difference).rounded()), clipped: difference > 300)
+            let maximumDelay = Double(maximumMilliseconds)
+            return Self(milliseconds: Int(min(maximumDelay, difference).rounded()), clipped: difference > maximumDelay)
         }
     }
 }

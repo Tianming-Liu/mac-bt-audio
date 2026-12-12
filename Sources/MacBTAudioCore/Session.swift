@@ -4,7 +4,22 @@ import Foundation
 
 public let capturePermissionHelp = "系统设置 → 隐私与安全性 → 屏幕与系统音频录制。授权后请退出并重新启动本命令。"
 
+public struct PCMBufferStatus: Sendable {
+    public let count, frames, leftStride, rightStride: UInt32
+    public let invalidCallbacks: UInt64
+
+    init(_ stats: RTBufferStats) {
+        count = stats.buffers
+        frames = stats.frames
+        leftStride = stats.left_stride
+        rightStride = stats.right_stride
+        invalidCallbacks = stats.invalid_callbacks
+    }
+}
+
 public struct RouteStatus: Sendable {
+    public let formats: [String]
+    public let buffers: PCMBufferStatus
     public let device: OutputDevice
     public let baseline: DelayBaseline
     public let delayMilliseconds: Int
@@ -19,6 +34,8 @@ public struct RouteStatus: Sendable {
 }
 
 public struct CaptureStatus: Sendable {
+    public let formats: [String]
+    public let buffers: PCMBufferStatus
     public let sampleRate: Double
     public let measuredSampleRate, callbacksPerSecond: Double?
     public let frames: UInt64
@@ -66,6 +83,7 @@ private final class CaptureMemory {
 public final class AudioSession {
     private struct Route {
         let device: OutputDevice
+        let formats: [String]
         let baseline: DelayBaseline
         let engine: OpaquePointer
         var volume = 100
@@ -79,6 +97,7 @@ public final class AudioSession {
     private var routes: [Route] = []
     private var capture = CaptureMemory()
     private var captureRate: Double = 0
+    private var captureFormats: [String] = []
     private var active = false
     private var onInvalidation: ((String) -> Void)?
 
@@ -95,10 +114,10 @@ public final class AudioSession {
         self.onInvalidation = onInvalidation
         do {
             try lifecycle.start {
-                for device in devices { try device.validateFormat() }
+                let formats = try devices.map { try $0.validatedFormats() }
                 let baseline = DelayBaseline.align(devices.map { $0.latency.totalMilliseconds })
-                for (device, delay) in zip(devices, baseline) {
-                    try startOutput(device, baseline: delay)
+                for i in devices.indices {
+                    try startOutput(devices[i], baseline: baseline[i], formats: formats[i])
                 }
                 let process = try HAL.ownProcess()
                 try startCapture(excluding: process, devices: devices)
@@ -111,7 +130,7 @@ public final class AudioSession {
         }
     }
 
-    private func startOutput(_ device: OutputDevice, baseline: DelayBaseline) throws {
+    private func startOutput(_ device: OutputDevice, baseline: DelayBaseline, formats: [String]) throws {
         guard let route = rt_route_create(device.sampleRate, UInt32(baseline.milliseconds), device.left, device.right) else {
             throw AudioFailure("分配输出缓冲区失败（设备 \(device.id)）")
         }
@@ -122,7 +141,7 @@ public final class AudioSession {
         try check(rt_route_register(device.id, route, &io.proc), "注册输出 IOProc（设备 \(device.id)）")
         lifecycle.onClose(.unregister, io.unregister)
         try io.start(in: lifecycle, phase: .stopOutputs)
-        routes.append(Route(device: device, baseline: baseline, engine: route))
+        routes.append(Route(device: device, formats: formats, baseline: baseline, engine: route))
     }
 
     private func startCapture(excluding process: AudioObjectID, devices: [OutputDevice]) throws {
@@ -171,10 +190,16 @@ public final class AudioSession {
         let aggregateRate = try HAL.read(aggregateID, HAL.address(kAudioDevicePropertyNominalSampleRate), Double(0))
         let inputStreams = try HAL.words(aggregateID, HAL.address(kAudioDevicePropertyStreams, HAL.input))
         guard !inputStreams.isEmpty else { throw AudioFailure("私有 Aggregate Device 无采集流") }
-        for stream in inputStreams {
+        let inputFormats = try inputStreams.map { stream in
             let virtual = try HAL.read(stream, HAL.address(kAudioStreamPropertyVirtualFormat), AudioStreamBasicDescription())
             try HAL.validateFloat(virtual, rate: aggregateRate)
+            return virtual
         }
+        guard inputFormats.reduce(UInt64(0), { $0 + UInt64($1.mChannelsPerFrame) }) == 2 else {
+            throw AudioFailure("私有 Aggregate Device 未提供立体声采集流")
+        }
+        captureFormats = ["Process Tap \(HAL.describeFormat(format))"] +
+            zip(inputStreams, inputFormats).map { "采集流 \($0) 虚拟 \(HAL.describeFormat($1))" }
         captureRate = aggregateRate
         let buffer = try HAL.read(aggregateID, HAL.address(kAudioDevicePropertyBufferFrameSize), UInt32(0))
         let captureBufferSeconds = Double(buffer) / captureRate
@@ -286,6 +311,7 @@ public final class AudioSession {
         routes.removeAll()
         capture = CaptureMemory()
         captureRate = 0
+        captureFormats.removeAll()
         onInvalidation = nil
     }
 
@@ -308,8 +334,9 @@ public final class AudioSession {
     }
 
     public func setDelay(_ milliseconds: Int?, device id: AudioDeviceID) throws {
-        if let milliseconds, !(0...300).contains(milliseconds) {
-            throw AudioFailure("延迟范围为 0–300 ms")
+        let maximum = DelayBaseline.maximumMilliseconds
+        if let milliseconds, !(0...maximum).contains(milliseconds) {
+            throw AudioFailure("延迟范围为 0–\(maximum) ms")
         }
         let index = try routeIndex(id)
         routes[index].manualDelay = milliseconds
@@ -330,7 +357,7 @@ public final class AudioSession {
             let stats = rt_route_stats(route.engine)
             let relativeRate = (1 + Double(capturePPM) * 1e-6) / (1 + Double(stats.output_ppm) * 1e-6)
             let driftPPM = Int32(((relativeRate - 1) * 1e6).rounded())
-            return RouteStatus(device: route.device, baseline: route.baseline, delayMilliseconds: route.delay,
+            return RouteStatus(formats: route.formats, buffers: PCMBufferStatus(stats.buffers), device: route.device, baseline: route.baseline, delayMilliseconds: route.delay,
                                automatic: route.manualDelay == nil, volume: route.volume, muted: route.muted,
                                driftPPM: driftPPM, correctionPPM: stats.correction_ppm, ringFrames: stats.level,
                                ringMilliseconds: Double(stats.level) * millisecondsPerFrame,
@@ -344,7 +371,8 @@ public final class AudioSession {
     public var captureStatus: CaptureStatus? {
         guard let capture = capture.pointer else { return nil }
         let cadence = rt_capture_cadence(capture)
-        return CaptureStatus(sampleRate: captureRate,
+        return CaptureStatus(formats: captureFormats, buffers: PCMBufferStatus(rt_capture_buffers(capture)),
+                             sampleRate: captureRate,
                              measuredSampleRate: cadence.callbacks_millihz > 0 ? captureRate * (1 + Double(cadence.ppm) * 1e-6) : nil,
                              callbacksPerSecond: cadence.callbacks_millihz > 0 ? Double(cadence.callbacks_millihz) / 1000 : nil,
                              frames: rt_capture_frames(capture),

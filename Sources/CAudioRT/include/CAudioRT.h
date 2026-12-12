@@ -28,6 +28,7 @@ double rt_resampler_ppm(const RTResampler *state);
 void rt_resampler_adjust(RTResampler *state, double requested_ppm, double seconds);
 bool rt_resampler_read(RTResampler *state, RTRing *ring, RTFrame *frame);
 
+enum { RT_DELAY_MAX_MS = 500 };
 RTDelay *rt_delay_create(double rate, uint32_t initial_ms);
 void rt_delay_destroy(RTDelay *delay);
 void rt_delay_set(RTDelay *delay, uint32_t milliseconds);
@@ -38,10 +39,16 @@ void rt_gain_set(RTGain *gain, float target, uint32_t frames);
 float rt_gain_next(RTGain *gain);
 
 typedef struct {
+    uint32_t buffers, frames, left_stride, right_stride;
+    uint64_t invalid_callbacks;
+} RTBufferStats;
+
+typedef struct {
     uint32_t level, target_frames, filtered_frames;
     uint64_t overflows, underruns, resyncs;
     int32_t output_ppm, correction_ppm;
     bool running;
+    RTBufferStats buffers;
 } RTRouteStats;
 
 RTRoute *rt_route_create(double output_rate, uint32_t initial_ms, uint32_t left, uint32_t right);
@@ -59,6 +66,7 @@ uint64_t rt_capture_frames(const RTCapture *capture);
 uint64_t rt_capture_audible_frames(const RTCapture *capture);
 typedef struct { int32_t ppm; uint32_t callbacks_millihz; } RTCaptureCadence;
 RTCaptureCadence rt_capture_cadence(const RTCapture *capture);
+RTBufferStats rt_capture_buffers(const RTCapture *capture);
 OSStatus rt_capture_register(AudioDeviceID device, RTCapture *capture, AudioDeviceIOProcID *proc);
 // Core Audio IOProcs, also usable with synthetic buffers and timestamps.
 OSStatus rt_route_io(AudioObjectID device, const AudioTimeStamp *now,
