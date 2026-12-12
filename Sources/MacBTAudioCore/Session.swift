@@ -79,6 +79,108 @@ private final class CaptureMemory {
     var pointer: OpaquePointer?
 }
 
+private extension OutputDevice {
+    var diagnosticName: String { "\(name)（ID \(id)，UID \(uid)）" }
+}
+
+private func reportOutputDiagnostic(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
+func outputDisconnection(_ device: OutputDevice, readAlive: () throws -> UInt32) throws -> String? {
+    do {
+        guard try readAlive() == 0 else { return nil }
+        return "输出设备 \(device.diagnosticName) 已断开（DeviceIsAlive = 0）"
+    } catch let failure as HALError where
+        failure.status == kAudioHardwareBadDeviceError || failure.status == kAudioHardwareBadObjectError {
+        return "输出设备 \(device.diagnosticName) 已断开（\(failure.localizedDescription)）"
+    }
+}
+
+func outputPropertyChange<Value: Equatable>(_ name: String, previous: Value, read: () throws -> Value) throws -> String? {
+    let current = try read()
+    guard current != previous else { return nil }
+    return "\(name)已从 \(previous) 变为 \(current)"
+}
+
+@MainActor
+final class OutputDeviceListMonitor {
+    private let devices: [OutputDevice]
+    private let readList: () throws -> [AudioDeviceID]
+    private let readAlive: (AudioDeviceID) throws -> UInt32
+    private let report: (String) -> Void
+    private let invalidate: (String) -> Void
+    private let schedule: (@escaping @MainActor () -> Void) -> Void
+    private var confirmationPending = false
+
+    init(devices: [OutputDevice], readList: @escaping () throws -> [AudioDeviceID],
+         readAlive: @escaping (AudioDeviceID) throws -> UInt32,
+         report: @escaping (String) -> Void, invalidate: @escaping (String) -> Void,
+         schedule: @escaping (@escaping @MainActor () -> Void) -> Void = { confirm in
+             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180), execute: confirm)
+         }) {
+        self.devices = devices
+        self.readList = readList
+        self.readAlive = readAlive
+        self.report = report
+        self.invalidate = invalidate
+        self.schedule = schedule
+    }
+
+    func notification() {
+        guard !confirmationPending else { return }
+        do {
+            let missing = try missingDevices()
+            if !missing.isEmpty { scheduleConfirmation(missing) }
+        } catch {
+            report("读取输出设备列表失败，将复查。\(error.localizedDescription)")
+            scheduleConfirmation([])
+        }
+    }
+
+    private func missingDevices() throws -> [OutputDevice] {
+        let current = Set(try readList())
+        return devices.filter { !current.contains($0.id) }
+    }
+
+    private func scheduleConfirmation(_ missing: [OutputDevice]) {
+        if !missing.isEmpty {
+            report("输出设备列表暂缺 \(missing.map(\.diagnosticName).joined(separator: "、"))，将复查。")
+        }
+        let previous = Set(missing.map(\.id))
+        confirmationPending = true
+        schedule { [weak self] in self?.confirm(previousMissing: previous) }
+    }
+
+    private func confirm(previousMissing: Set<AudioDeviceID>) {
+        confirmationPending = false
+        let missing: [OutputDevice]
+        do {
+            missing = try missingDevices()
+        } catch {
+            report("复查输出设备列表失败。\(error.localizedDescription)")
+            missing = []
+        }
+        for device in devices {
+            do {
+                if let reason = try outputDisconnection(device, readAlive: { try readAlive(device.id) }) {
+                    invalidate(reason)
+                    return
+                }
+            } catch {
+                report("读取输出设备 \(device.diagnosticName) 的 DeviceIsAlive 失败。\(error.localizedDescription)")
+            }
+        }
+        let confirmed = missing.filter { previousMissing.contains($0.id) }
+        if !confirmed.isEmpty {
+            let names = confirmed.map(\.diagnosticName).joined(separator: "、")
+            invalidate("输出设备 \(names) 的 CoreAudio 输出端点已断开（复查时仍不在设备列表中）")
+        } else if !missing.isEmpty {
+            scheduleConfirmation(missing)
+        }
+    }
+}
+
 @MainActor
 public final class AudioSession {
     private struct Route {
@@ -99,6 +201,7 @@ public final class AudioSession {
     private var captureRate: Double = 0
     private var captureFormats: [String] = []
     private var active = false
+    private var outputDeviceMonitor: OutputDeviceListMonitor?
     private var onInvalidation: ((String) -> Void)?
 
     public init() {}
@@ -117,11 +220,11 @@ public final class AudioSession {
                 let formats = try devices.map { try $0.validatedFormats() }
                 let baseline = DelayBaseline.align(devices.map { $0.latency.totalMilliseconds })
                 for i in devices.indices {
-                    try startOutput(devices[i], baseline: baseline[i], formats: formats[i])
+                    try startOutput(devices[i], baseline: baseline[i], formats: formats[i].map(\.description))
                 }
                 let process = try HAL.ownProcess()
                 try startCapture(excluding: process, devices: devices)
-                try registerOutputListeners(devices)
+                try registerOutputListeners(devices, formats: formats)
                 active = true
             }
         } catch {
@@ -240,31 +343,69 @@ public final class AudioSession {
         try io.start(in: lifecycle, phase: .stopCapture)
     }
 
-    private func registerOutputListeners(_ devices: [OutputDevice]) throws {
-        let selected = Set(devices.map(\.id))
-        try listen(HAL.system, HAL.address(kAudioHardwarePropertyDevices)) { session in
-            guard let current = try? HAL.words(HAL.system, HAL.address(kAudioHardwarePropertyDevices)),
-                  selected.isSubset(of: Set(current)) else {
-                session.invalidate("所选输出设备已断开或设备列表不可用")
-                return
+    private func registerOutputListeners(_ devices: [OutputDevice], formats: [[OutputStreamSnapshot]]) throws {
+        let alive = HAL.address(kAudioDevicePropertyDeviceIsAlive)
+        let readAlive: (AudioDeviceID) throws -> UInt32 = { try HAL.read($0, alive, UInt32(0)) }
+        let deviceList = HAL.address(kAudioHardwarePropertyDevices)
+        outputDeviceMonitor = OutputDeviceListMonitor(
+            devices: devices, readList: { try HAL.words(HAL.system, deviceList) }, readAlive: readAlive,
+            report: reportOutputDiagnostic, invalidate: { [weak self] in self?.invalidate($0) }
+        )
+        try listen(HAL.system, deviceList) { session in
+            session.outputDeviceMonitor?.notification()
+        }
+        for (device, streamFormats) in zip(devices, formats) {
+            let id = device.id
+            try listen(id, alive) { session in
+                do {
+                    if let reason = try outputDisconnection(device, readAlive: { try readAlive(id) }) {
+                        session.invalidate(reason)
+                    }
+                } catch {
+                    reportOutputDiagnostic("读取输出设备 \(device.diagnosticName) 的 DeviceIsAlive 失败。\(error.localizedDescription)")
+                }
+            }
+            let rate = HAL.address(kAudioDevicePropertyNominalSampleRate)
+            try listenOutputChange(id, rate, device: device, name: "标称采样率（Hz）", previous: device.sampleRate) {
+                try HAL.read(id, rate, Double(0))
+            }
+            let buffer = HAL.address(kAudioDevicePropertyBufferFrameSize)
+            try listenOutputChange(id, buffer, device: device, name: "缓冲帧数", previous: device.latency.buffer) {
+                try HAL.read(id, buffer, UInt32(0))
+            }
+            let streams = HAL.address(kAudioDevicePropertyStreams, HAL.output)
+            try listenOutputChange(id, streams, device: device, name: "输出流列表", previous: device.streams) {
+                try HAL.words(id, streams)
+            }
+            let configuration = HAL.address(kAudioDevicePropertyStreamConfiguration, HAL.output)
+            try listenOutputChange(id, configuration, device: device, name: "各输出缓冲区声道数", previous: device.bufferChannels) {
+                try HAL.bufferChannels(id, HAL.output)
+            }
+            let stereo = HAL.address(kAudioDevicePropertyPreferredChannelsForStereo, HAL.output)
+            try listenOutputChange(id, stereo, device: device, name: "立体声声道索引", previous: [device.left, device.right]) {
+                try OutputDevice.stereoChannels(HAL.words(id, stereo), count: device.channels)
+            }
+            let virtual = HAL.address(kAudioStreamPropertyVirtualFormat)
+            for stream in streamFormats {
+                try listenOutputChange(stream.id, virtual, device: device, name: "流 \(stream.id) 的虚拟格式", previous: stream.virtual) {
+                    try StreamFormat(value: HAL.read(stream.id, virtual, AudioStreamBasicDescription()))
+                }
             }
         }
-        for device in devices {
-            let id = device.id
-            for property in [
-                HAL.address(kAudioDevicePropertyDeviceIsAlive),
-                HAL.address(kAudioDevicePropertyNominalSampleRate),
-                HAL.address(kAudioDevicePropertyBufferFrameSize),
-                HAL.address(kAudioDevicePropertyStreams, HAL.output),
-                HAL.address(kAudioDevicePropertyStreamConfiguration, HAL.output),
-                HAL.address(kAudioDevicePropertyPreferredChannelsForStereo, HAL.output),
-            ] {
-                try listen(id, property) { session in session.invalidate("输出设备 \(id) 的状态或格式已变化") }
-            }
-            for stream in device.streams {
-                try listen(stream, HAL.address(kAudioStreamPropertyVirtualFormat)) { session in
-                    session.invalidate("输出设备 \(id) 的流格式已变化")
+    }
+
+    private func listenOutputChange<Value: Equatable>(
+        _ id: AudioObjectID, _ property: AudioObjectPropertyAddress, device: OutputDevice,
+        name: String, previous: Value, read: @escaping () throws -> Value
+    ) throws {
+        try listen(id, property) { session in
+            let label = "输出设备 \(device.diagnosticName) 的\(name)"
+            do {
+                if let reason = try outputPropertyChange(label, previous: previous, read: read) {
+                    session.invalidate(reason)
                 }
+            } catch {
+                reportOutputDiagnostic("读取\(label)失败。\(error.localizedDescription)")
             }
         }
     }
@@ -312,6 +453,7 @@ public final class AudioSession {
         capture = CaptureMemory()
         captureRate = 0
         captureFormats.removeAll()
+        outputDeviceMonitor = nil
         onInvalidation = nil
     }
 

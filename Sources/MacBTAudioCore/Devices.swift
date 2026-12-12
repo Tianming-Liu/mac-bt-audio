@@ -54,31 +54,61 @@ enum HAL {
         return value.takeRetainedValue() as String
     }
 
-    static func words(_ id: AudioObjectID, _ property: AudioObjectPropertyAddress) throws -> [UInt32] {
-        var property = property
-        var size: UInt32 = 0
-        try check(AudioObjectGetPropertyDataSize(id, &property, 0, nil, &size), "读取属性大小（对象 \(id)）")
-        let wordSize = UInt32(MemoryLayout<UInt32>.stride)
-        guard size % wordSize == 0 else { throw AudioFailure("CoreAudio 列表大小异常（对象 \(id)）") }
-        guard size > 0 else { return [] }
-        var values = [UInt32](repeating: 0, count: Int(size / wordSize))
-        try values.withUnsafeMutableBytes { bytes in
-            try check(AudioObjectGetPropertyData(id, &property, 0, nil, &size, bytes.baseAddress!),
-                      "读取 CoreAudio 列表（对象 \(id)）")
+    static func words(
+        _ id: AudioObjectID, _ property: AudioObjectPropertyAddress,
+        readSize: (AudioObjectID, inout AudioObjectPropertyAddress, inout UInt32) -> OSStatus = {
+            AudioObjectGetPropertyDataSize($0, &$1, 0, nil, &$2)
+        },
+        readData: (AudioObjectID, inout AudioObjectPropertyAddress, inout UInt32, UnsafeMutableRawPointer) -> OSStatus = {
+            AudioObjectGetPropertyData($0, &$1, 0, nil, &$2, $3)
         }
-        return Array(values.prefix(Int(size / wordSize)))
+    ) throws -> [UInt32] {
+        var property = property
+        func readWords() throws -> [UInt32] {
+            var size: UInt32 = 0
+            try check(readSize(id, &property, &size), "读取属性大小（对象 \(id)）")
+            let wordSize = UInt32(MemoryLayout<UInt32>.stride)
+            guard size % wordSize == 0 else { throw AudioFailure("CoreAudio 列表大小异常（对象 \(id)）") }
+            guard size > 0 else { return [] }
+            let capacity = size
+            var values = [UInt32](repeating: 0, count: Int(capacity / wordSize))
+            try values.withUnsafeMutableBytes { bytes in
+                try check(readData(id, &property, &size, bytes.baseAddress!), "读取 CoreAudio 列表（对象 \(id)）")
+            }
+            guard size <= capacity, size % wordSize == 0 else {
+                throw AudioFailure("CoreAudio 列表大小异常（对象 \(id)）")
+            }
+            return Array(values.prefix(Int(size / wordSize)))
+        }
+        for _ in 0..<2 {
+            do { return try readWords() }
+            catch let failure as HALError where failure.status == kAudioHardwareBadPropertySizeError {
+                // CoreAudio may change the list size between the two calls.
+            }
+        }
+        return try readWords()
     }
 
-    static func channels(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) throws -> Int {
+    static func bufferChannels(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) throws -> [UInt32] {
         var property = address(kAudioDevicePropertyStreamConfiguration, scope)
         var size: UInt32 = 0
         try check(AudioObjectGetPropertyDataSize(id, &property, 0, nil, &size), "读取声道配置大小")
-        guard size >= MemoryLayout<UInt32>.size else { return 0 }
-        let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        guard size >= MemoryLayout<UInt32>.size else { return [] }
+        let capacity = Int(size)
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: MemoryLayout<AudioBufferList>.alignment)
         defer { storage.deallocate() }
         try check(AudioObjectGetPropertyData(id, &property, 0, nil, &size, storage), "读取声道配置")
-        let buffers = UnsafeMutableAudioBufferListPointer(storage.assumingMemoryBound(to: AudioBufferList.self))
-        return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
+        guard size >= MemoryLayout<UInt32>.size, size <= capacity else {
+            throw AudioFailure("CoreAudio 声道配置大小异常（对象 \(id)）")
+        }
+        let count = Int(storage.load(as: UInt32.self))
+        guard count > 0 else { return [] }
+        let headerSize = MemoryLayout<AudioBufferList>.size - MemoryLayout<AudioBuffer>.size
+        guard headerSize + count * MemoryLayout<AudioBuffer>.stride <= size else {
+            throw AudioFailure("CoreAudio 声道配置大小异常（对象 \(id)）")
+        }
+        return UnsafeMutableAudioBufferListPointer(storage.assumingMemoryBound(to: AudioBufferList.self))
+            .map(\.mNumberChannels)
     }
 
     static func ownProcess(
@@ -155,25 +185,34 @@ public struct OutputDevice: Sendable {
     public let id: AudioDeviceID
     public let name, uid, transport: String
     public let isDefault: Bool
-    public let channels: Int
+    public var channels: Int { bufferChannels.reduce(0) { $0 + Int($1) } }
+    let bufferChannels: [UInt32]
     public let latency: DeviceLatency
     public var sampleRate: Double { latency.sampleRate }
     let streams: [AudioStreamID]
     let left, right: UInt32
 
+    static func stereoChannels(_ preferred: [UInt32], count: Int) -> [UInt32] {
+        guard preferred.count == 2, preferred[0] != preferred[1],
+              preferred.allSatisfy({ $0 >= 1 && $0 <= count }) else {
+            return [0, count > 1 ? 1 : 0]
+        }
+        return preferred.map { $0 - 1 }
+    }
+
     public static func enumerate() throws -> [Self] {
         let defaultID = try? HAL.read(HAL.system, HAL.address(kAudioHardwarePropertyDefaultOutputDevice), AudioDeviceID(0))
         let ids = try HAL.words(HAL.system, HAL.address(kAudioHardwarePropertyDevices))
         return ids.sorted().compactMap { id in
-            guard let channels = try? HAL.channels(id, HAL.output), channels > 0 else { return nil }
+            guard let bufferChannels = try? HAL.bufferChannels(id, HAL.output) else { return nil }
+            let channels = bufferChannels.reduce(0) { $0 + Int($1) }
+            guard channels > 0 else { return nil }
 
             let rate = (try? HAL.read(id, HAL.address(kAudioDevicePropertyNominalSampleRate), Double(0))) ?? 0
             let streams = (try? HAL.words(id, HAL.address(kAudioDevicePropertyStreams, HAL.output))) ?? []
             let preferred = (try? HAL.words(id, HAL.address(kAudioDevicePropertyPreferredChannelsForStereo, HAL.output))) ?? []
-            let validPair = preferred.count == 2 && preferred[0] != preferred[1] &&
-                preferred.allSatisfy { $0 >= 1 && $0 <= channels }
-            let left = validPair ? preferred[0] - 1 : 0
-            let right = validPair ? preferred[1] - 1 : (channels > 1 ? 1 : 0)
+            let stereo = stereoChannels(preferred, count: channels)
+            let (left, right) = (stereo[0], stereo[1])
 
             let streamLatency = streams.compactMap { stream -> UInt32? in
                 guard let first = try? HAL.read(stream, HAL.address(kAudioStreamPropertyStartingChannel), UInt32(1)),
@@ -197,7 +236,7 @@ public struct OutputDevice: Sendable {
                                 name: (try? HAL.readString(id, kAudioObjectPropertyName)) ?? "设备 \(id)",
                                 uid: (try? HAL.readString(id, kAudioDevicePropertyDeviceUID)) ?? "",
                                 transport: wiredJack ? "Wired" : transportName(type),
-                                isDefault: id == defaultID, channels: channels,
+                                isDefault: id == defaultID, bufferChannels: bufferChannels,
                                 latency: latency, streams: streams, left: left, right: right)
         }
     }
@@ -219,7 +258,7 @@ public struct OutputDevice: Sendable {
         }
     }
 
-    func validatedFormats() throws -> [String] {
+    func validatedFormats() throws -> [OutputStreamSnapshot] {
         guard (1000...768000).contains(sampleRate), !streams.isEmpty else {
             throw AudioFailure("设备 \(id) 的输出格式或采样率不可用")
         }
@@ -229,8 +268,34 @@ public struct OutputDevice: Sendable {
             catch { throw AudioFailure("设备 \(id)（\(name)）\(error.localizedDescription)") }
             let physical = try? HAL.read(stream, HAL.address(kAudioStreamPropertyPhysicalFormat), AudioStreamBasicDescription())
             let physicalDescription = physical.map { "，物理 \(HAL.describeFormat($0))" } ?? ""
-            return "流 \(stream) 虚拟 \(HAL.describeFormat(format))\(physicalDescription)"
+            return OutputStreamSnapshot(id: stream, virtual: StreamFormat(value: format),
+                                        description: "流 \(stream) 虚拟 \(HAL.describeFormat(format))\(physicalDescription)")
         }
+    }
+}
+
+struct OutputStreamSnapshot {
+    let id: AudioStreamID
+    let virtual: StreamFormat
+    let description: String
+}
+
+struct StreamFormat: Equatable, CustomStringConvertible {
+    let value: AudioStreamBasicDescription
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        let a = lhs.value
+        let b = rhs.value
+        return a.mSampleRate == b.mSampleRate && a.mFormatID == b.mFormatID && a.mFormatFlags == b.mFormatFlags &&
+            a.mBytesPerPacket == b.mBytesPerPacket && a.mFramesPerPacket == b.mFramesPerPacket &&
+            a.mBytesPerFrame == b.mBytesPerFrame && a.mChannelsPerFrame == b.mChannelsPerFrame &&
+            a.mBitsPerChannel == b.mBitsPerChannel
+    }
+
+    var description: String {
+        "\(value.mSampleRate) Hz format=0x\(String(value.mFormatID, radix: 16)) " +
+            "flags=0x\(String(value.mFormatFlags, radix: 16)) \(value.mChannelsPerFrame)ch \(value.mBitsPerChannel)bit " +
+            "\(value.mBytesPerFrame) B/frame \(value.mBytesPerPacket) B/packet \(value.mFramesPerPacket) frames/packet"
     }
 }
 
