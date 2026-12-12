@@ -274,7 +274,7 @@ public struct OutputDevice: Sendable {
         }
     }
 
-    func hardwareStatus() -> OutputHardwareStatus {
+    public func hardwareStatus() -> OutputHardwareStatus {
         let mute = try? HAL.read(id, HAL.address(kAudioDevicePropertyMute, HAL.output), UInt32(0))
         let virtualVolume = try? HAL.read(id, HAL.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, HAL.output), Float32(0))
         let volume = try? HAL.read(id, HAL.address(kAudioDevicePropertyVolumeScalar, HAL.output), Float32(0))

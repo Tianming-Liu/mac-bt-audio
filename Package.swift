@@ -11,6 +11,7 @@ let package = Package(
     products: [
         .library(name: "MacBTAudioCore", targets: ["MacBTAudioCore"]),
         .executable(name: "mac-bt-audio", targets: ["mac-bt-audio"]),
+        .executable(name: "MacBTAudioApp", targets: ["MacBTAudioApp"]),
     ],
     targets: [
         .target(name: "CAudioRT", linkerSettings: [.linkedFramework("CoreAudio")]),
@@ -24,6 +25,8 @@ let package = Package(
                 "-Xlinker", infoPlistPath,
             ])]
         ),
+        .executableTarget(name: "MacBTAudioApp", dependencies: ["MacBTAudioCore"]),
+        .testTarget(name: "MacBTAudioAppTests", dependencies: ["MacBTAudioApp", "MacBTAudioCore", "CAudioRT"]),
         .testTarget(name: "MacBTAudioCoreTests", dependencies: ["MacBTAudioCore", "CAudioRT"]),
     ],
     cLanguageStandard: .c11
