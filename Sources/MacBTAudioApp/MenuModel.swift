@@ -2,10 +2,12 @@ import CoreAudio
 import Foundation
 import MacBTAudioCore
 import Observation
+import OSLog
 
 @MainActor
 protocol SessionControlling: AnyObject {
-    func start(devices: [OutputDevice], allowSingle: Bool, onInvalidation: @escaping (String) -> Void) throws
+    func startInteractively(devices: [OutputDevice], allowSingle: Bool,
+                            onInvalidation: @escaping (String) -> Void) async throws
     func stop() -> [String]
     func setVolume(_ value: Int, device id: AudioDeviceID) throws
     func setMuted(_ muted: Bool, device id: AudioDeviceID) throws
@@ -18,19 +20,28 @@ extension AudioSession: SessionControlling {}
 
 @MainActor @Observable
 final class MenuModel {
+    enum SyncState {
+        case idle, waiting, syncing
+    }
+
+    private let log = Logger(subsystem: "com.local.mac-bt-audio.app", category: "Sync")
     private(set) var devices: [OutputDevice] = []
     private(set) var isRunning = false
+    private(set) var isStarting = false
+    private(set) var syncState = SyncState.idle
     private(set) var message: String?
     private(set) var permissionHint: String?
     private(set) var capture: CaptureStatus?
     private(set) var routes: [RouteStatus] = []
     private(set) var hardwareWarnings: [String: String] = [:]
+    private(set) var startupFailed = false
 
     private var preferences: Preferences
     private var runningIDs: [String: AudioDeviceID] = [:]
     private var runningBaselines: [String: Int] = [:]
     private var observation: OutputDeviceObservation?
     private var startedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var startup: Task<Void, Never>?
     private let store: PreferencesStore
     private let session: any SessionControlling
     private let enumerate: () throws -> [OutputDevice]
@@ -88,7 +99,7 @@ final class MenuModel {
     func isSelected(_ uid: String) -> Bool { preferences.selectedUIDs.contains(uid) }
 
     func setSelected(_ selected: Bool, uid: String) {
-        guard !isRunning, devices.contains(where: { $0.uid == uid }) else { return }
+        guard !isRunning, !isStarting, devices.contains(where: { $0.uid == uid }) else { return }
         if selected {
             preferences.selectedUIDs.insert(uid)
         } else {
@@ -137,17 +148,43 @@ final class MenuModel {
         }
     }
 
-    func start() {
-        guard !isRunning else { return }
+    @discardableResult
+    func start() -> Task<Void, Never>? {
+        guard !isRunning, !isStarting else { return nil }
         message = nil
         permissionHint = nil
-        guard refreshDevices() else { return }
+        startupFailed = false
+        guard refreshDevices() else { return nil }
         let outputs = selectedDevices
-        guard !outputs.isEmpty else { return }
+        guard !outputs.isEmpty else { return nil }
+        isStarting = true
+        syncState = .waiting
+        let task = Task { [weak self] in await self?.start(outputs) ?? () }
+        startup = task
+        return task
+    }
+
+    func cancelStartupAndWait() async {
+        startup?.cancel()
+        await startup?.value
+    }
+
+    private func start(_ outputs: [OutputDevice]) async {
+        defer {
+            isStarting = false
+            startup = nil
+        }
+        let onInvalidation: (String) -> Void = { [weak self] reason in self?.sessionInvalidated(reason) }
         do {
-            try session.start(devices: outputs, allowSingle: true) { [weak self] reason in
-                self?.sessionInvalidated(reason)
+            do {
+                try await session.startInteractively(devices: outputs, allowSingle: true, onInvalidation: onInvalidation)
+            } catch let error as CaptureStartError where error.kind == .timedOut {
+                // The system prompt can outlast the first HAL request. Retry once with a fresh session.
+                try Task.checkCancellation()
+                log.notice("采集启动超时，重新建立会话一次")
+                try await session.startInteractively(devices: outputs, allowSingle: true, onInvalidation: onInvalidation)
             }
+            try Task.checkCancellation()
             for device in outputs {
                 let value = settings(for: device.uid)
                 try session.setVolume(value.volume, device: device.id)
@@ -167,21 +204,21 @@ final class MenuModel {
             stop()
             let cleanup = message.map { "\n\($0)" } ?? ""
             message = "启动同步失败。\(detail)\(cleanup)"
-            if detail.contains("系统音频录制权限被拒绝") || detail.contains("系统尚未授权录制") {
-                permissionHint = "请在「隐私与安全性 → 屏幕与系统音频录制」中允许 MacBTAudio，然后退出并重新打开应用。"
-            }
+            startupFailed = true
         }
     }
 
     func stop() {
         let issues = session.stop()
         clearRun()
+        startupFailed = false
         permissionHint = nil
         message = issues.isEmpty ? nil : "停止同步时遇到问题。\(issues.joined(separator: "。"))"
     }
 
     private func sessionInvalidated(_ reason: String) {
         clearRun()
+        startupFailed = false
         permissionHint = nil
         refreshDevices()
         message = reason
@@ -189,6 +226,7 @@ final class MenuModel {
 
     private func clearRun() {
         isRunning = false
+        syncState = .idle
         startedAt = nil
         runningIDs = [:]
         runningBaselines = [:]
@@ -200,11 +238,16 @@ final class MenuModel {
         guard let startedAt else { return }
         capture = session.captureStatus
         routes = session.statuses
-        if let capture, startedAt.duration(to: now) >= .seconds(5) {
-            permissionHint = capture.audibleFrames == 0
-                ? "已运行至少 5 秒，尚未采集到有声帧。请播放一段音频。若仍无声，请检查系统音频录制权限，授权后重新打开应用。"
-                : nil
+        let audibleFrames = capture?.audibleFrames ?? 0
+        let confirmed = audibleFrames > 0 && !routes.isEmpty &&
+            routes.count == runningIDs.count && routes.allSatisfy(\.running)
+        if confirmed && syncState != .syncing {
+            log.notice("已采集 \(audibleFrames) 个有声帧，\(self.routes.count) 路输出正在运行")
         }
+        syncState = confirmed ? .syncing : .waiting
+        permissionHint = audibleFrames == 0 && startedAt.duration(to: now) >= .seconds(5)
+            ? "5 秒内尚未采集到有声帧。请先播放音频。若仍无声，请检查屏幕与系统音频录制权限，授权后退出并重新打开应用。"
+            : nil
     }
 
     func refreshHardwareWarnings() {

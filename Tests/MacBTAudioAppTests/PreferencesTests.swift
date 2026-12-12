@@ -3,15 +3,15 @@ import Testing
 @testable import MacBTAudioApp
 
 @MainActor
-func withPreferences(_ test: (UserDefaults, PreferencesStore) throws -> Void) throws {
+func withPreferences(_ test: @MainActor (UserDefaults, PreferencesStore) async throws -> Void) async throws {
     let suite = "MacBTAudioAppTests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    try test(defaults, PreferencesStore(defaults: defaults))
+    try await test(defaults, PreferencesStore(defaults: defaults))
 }
 
-@Test @MainActor func restoresSettingsAndSelectionsByUID() throws {
-    try withPreferences { defaults, store in
+@Test @MainActor func restoresSettingsAndSelectionsByUID() async throws {
+    try await withPreferences { defaults, store in
         store.save(Preferences(selectedUIDs: ["headset", "speaker"], devices: [
             "headset": DevicePreferences(volume: 55, muted: true, delay: .manual(117)),
             "speaker": DevicePreferences(volume: 90, delay: .automatic),
@@ -24,8 +24,8 @@ func withPreferences(_ test: (UserDefaults, PreferencesStore) throws -> Void) th
     }
 }
 
-@Test @MainActor func clampsOutOfRangeSettings() throws {
-    try withPreferences { _, store in
+@Test @MainActor func clampsOutOfRangeSettings() async throws {
+    try await withPreferences { _, store in
         store.save(Preferences(devices: [
             "low": DevicePreferences(volume: -42, delay: .manual(-1)),
             "high": DevicePreferences(volume: 140, delay: .manual(501)),

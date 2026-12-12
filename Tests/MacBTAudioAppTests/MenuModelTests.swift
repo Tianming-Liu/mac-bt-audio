@@ -1,5 +1,6 @@
 import CAudioRT
 import CoreAudio
+import Darwin
 import Testing
 @testable import MacBTAudioApp
 @testable import MacBTAudioCore
@@ -23,14 +24,17 @@ private final class TestSession: SessionControlling {
     }
 
     var captureStatus: CaptureStatus?
-    var startError: AudioFailure?
+    var startErrors: [Error] = []
+    var startAttempts = 0
     var statuses: [RouteStatus] = []
     var started: [AudioDeviceID] = []
     var changes: [Change] = []
     var invalidation: ((String) -> Void)?
 
-    func start(devices: [OutputDevice], allowSingle: Bool, onInvalidation: @escaping (String) -> Void) throws {
-        if let startError { throw startError }
+    func startInteractively(devices: [OutputDevice], allowSingle: Bool,
+                            onInvalidation: @escaping (String) -> Void) async throws {
+        startAttempts += 1
+        if !startErrors.isEmpty { throw startErrors.removeFirst() }
         started = devices.map(\.id)
         invalidation = onInvalidation
     }
@@ -52,25 +56,27 @@ private final class TestSession: SessionControlling {
     }
 }
 
-@Test @MainActor func permissionDeniedShowsGuidanceAndKeepsSelection() throws {
-    try withPreferences { _, store in
+@Test @MainActor func permissionDeniedShowsGuidanceAndKeepsSelection() async throws {
+    try await withPreferences { _, store in
         let session = TestSession()
-        session.startError = AudioFailure("系统音频录制权限被拒绝。\(capturePermissionHelp)")
+        session.startErrors = [CaptureStartError(HALError(operation: "启动采集 IOProc", status: kAudioDevicePermissionsError))]
         let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
                               hardwareStatus: hardwareStatus)
         model.refreshDevices()
         model.setSelected(true, uid: "headset")
-        model.start()
+        await model.start()?.value
 
         #expect(!model.isRunning)
         #expect(model.isSelected("headset"))
-        #expect(model.permissionHint?.contains("屏幕与系统音频录制") == true)
+        #expect(model.startupFailed)
+        #expect(model.syncState == .idle)
+        #expect(session.startAttempts == 1)
         #expect(model.message?.contains("重新打开 MacBTAudio") == true)
     }
 }
 
-@Test @MainActor func silentRunShowsGuidanceAfterFiveSecondsAndClearsWhenAudible() throws {
-    try withPreferences { _, store in
+@Test @MainActor func silentRunShowsGuidanceAfterFiveSecondsAndClearsWhenAudible() async throws {
+    try await withPreferences { _, store in
         let session = TestSession()
         func capture(audibleFrames: UInt64) -> CaptureStatus {
             CaptureStatus(formats: [], buffers: PCMBufferStatus(RTBufferStats()), sampleRate: 48_000,
@@ -83,9 +89,10 @@ private final class TestSession: SessionControlling {
                               hardwareStatus: hardwareStatus)
         model.refreshDevices()
         model.setSelected(true, uid: "headset")
-        model.start()
+        await model.start()?.value
         model.sampleStatus(now: .now + .seconds(4))
         #expect(model.permissionHint == nil)
+        #expect(model.syncState == .waiting)
 
         let afterFiveSeconds = ContinuousClock.now + .seconds(5)
         model.sampleStatus(now: afterFiveSeconds)
@@ -94,11 +101,21 @@ private final class TestSession: SessionControlling {
         session.captureStatus = capture(audibleFrames: 1)
         model.sampleStatus(now: afterFiveSeconds)
         #expect(model.permissionHint == nil)
+        #expect(model.syncState == .waiting)
+
+        let device = try #require(model.selectedDevices.first)
+        session.statuses = [route(for: device, running: true)]
+        model.sampleStatus(now: afterFiveSeconds)
+        #expect(model.syncState == .syncing)
+
+        session.statuses = [route(for: device, running: false)]
+        model.sampleStatus(now: afterFiveSeconds)
+        #expect(model.syncState == .waiting)
     }
 }
 
-@Test @MainActor func restoresOfflineSelectionAfterReconnectWithNewID() throws {
-    try withPreferences { _, store in
+@Test @MainActor func restoresOfflineSelectionAfterReconnectWithNewID() async throws {
+    try await withPreferences { _, store in
         var online = [output("speaker", id: 1), output("headset", id: 2)]
         let session = TestSession()
         let model = MenuModel(store: store, session: session, enumerate: { online }, hardwareStatus: hardwareStatus)
@@ -107,7 +124,7 @@ private final class TestSession: SessionControlling {
         model.setSelected(true, uid: "headset")
         #expect(model.hardwareWarnings["headset"] == "系统已静音")
         model.setVolume(37, uid: "headset")
-        model.start()
+        await model.start()?.value
         #expect(model.isRunning)
         #expect(session.started == [2])
 
@@ -125,14 +142,14 @@ private final class TestSession: SessionControlling {
         online.append(output("headset", id: 15))
         model.refreshDevices()
         #expect(model.selectedDevices.map(\.uid) == ["speaker", "headset"])
-        model.start()
+        await model.start()?.value
         #expect(session.started == [1, 15])
         #expect(session.changes.contains(.volume(37, 15)))
     }
 }
 
-@Test @MainActor func appliesLiveCalibrationAndClearsRunOnFormatChange() throws {
-    try withPreferences { _, store in
+@Test @MainActor func appliesLiveCalibrationAndClearsRunOnFormatChange() async throws {
+    try await withPreferences { _, store in
         let online = [output("speaker", id: 1), output("headset", id: 2, latency: 4_800)]
         let session = TestSession()
         let model = MenuModel(store: store, session: session, enumerate: { online }, hardwareStatus: hardwareStatus)
@@ -140,7 +157,7 @@ private final class TestSession: SessionControlling {
         model.setSelected(true, uid: "speaker")
         model.setSelected(true, uid: "headset")
         #expect(model.effectiveDelay(uid: "speaker") == 100)
-        model.start()
+        await model.start()?.value
         model.setSelected(false, uid: "headset")
         #expect(model.selectedDevices.count == 2)
 
@@ -156,4 +173,37 @@ private final class TestSession: SessionControlling {
         #expect(!model.isRunning)
         #expect(model.message?.contains("采样率已变化") == true)
     }
+}
+
+@Test @MainActor func captureTimeoutRetriesOnlyOnce() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let timeout = CaptureStartError(HALError(operation: "启动采集 IOProc", status: MACH_RCV_TIMED_OUT))
+        session.startErrors = [timeout]
+        let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
+                              hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        await model.start()?.value
+        #expect(session.startAttempts == 2)
+        #expect(model.isRunning)
+
+        model.stop()
+        session.startErrors = [timeout, timeout]
+        await model.start()?.value
+        #expect(session.startAttempts == 4)
+        #expect(model.syncState == .idle)
+        #expect(model.startupFailed)
+        #expect(model.message?.contains("超时") == true)
+    }
+}
+
+private func route(for device: OutputDevice, running: Bool) -> RouteStatus {
+    RouteStatus(formats: [], buffers: PCMBufferStatus(RTBufferStats()), device: device,
+                baseline: DelayBaseline.align([0])[0], delayMilliseconds: 0, automatic: true,
+                volume: 100, muted: false, driftPPM: 0, correctionPPM: 0, ringFrames: 0,
+                ringMilliseconds: 0, filteredRingMilliseconds: 0, targetRingMilliseconds: 0,
+                underruns: 0, overflows: 0, resyncs: 0, running: running,
+                outputCallbacks: 1, outputFrames: 512, outputAudibleFrames: 1, peak: 1,
+                hardware: hardwareStatus(device))
 }

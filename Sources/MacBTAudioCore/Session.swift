@@ -1,8 +1,37 @@
 import CAudioRT
 import CoreAudio
 import Foundation
+import OSLog
 
 public let capturePermissionHelp = "系统设置 → 隐私与安全性 → 屏幕与系统音频录制。授权后请退出并重新启动本命令。"
+
+private let sessionLog = Logger(subsystem: "com.local.mac-bt-audio", category: "AudioSession")
+
+public struct CaptureStartError: LocalizedError {
+    public enum Kind: Sendable { case denied, timedOut, other }
+    public let kind: Kind
+    public let detail: String
+
+    init(_ failure: HALError) {
+        switch failure.status {
+        case kAudioDevicePermissionsError, 0x7065726D, 0x64656E79, OSStatus(EACCES), OSStatus(EPERM):
+            kind = .denied
+        case MACH_RCV_TIMED_OUT:
+            kind = .timedOut
+        default:
+            kind = .other
+        }
+        detail = failure.localizedDescription
+    }
+
+    public var errorDescription: String? {
+        switch kind {
+        case .denied: "系统音频录制权限被拒绝。\(capturePermissionHelp)（\(detail)）"
+        case .timedOut: "等待系统音频录制启动超时。\(capturePermissionHelp)（\(detail)）"
+        case .other: "\(detail)。若系统尚未授权录制，请检查\(capturePermissionHelp)"
+        }
+    }
+}
 
 public struct PCMBufferStatus: Sendable {
     public let count, frames, leftStride, rightStride: UInt32
@@ -61,8 +90,18 @@ private final class IORegistration {
     init(device: AudioDeviceID) { self.device = device }
 
     func start(in lifecycle: Lifecycle, phase: Lifecycle.Phase) throws {
+        try check(startOperation()(), "启动 IOProc（设备 \(device)）")
+        registerStop(in: lifecycle, phase: phase)
+    }
+
+    func startOperation() throws -> @Sendable () -> OSStatus {
         guard let proc else { throw AudioFailure("CoreAudio 未返回 IOProc（设备 \(device)）") }
-        try check(AudioDeviceStart(device, proc), "启动 IOProc（设备 \(device)）")
+        let device = self.device
+        return { AudioDeviceStart(device, proc) }
+    }
+
+    func registerStop(in lifecycle: Lifecycle, phase: Lifecycle.Phase) {
+        guard let proc else { return }
         lifecycle.onClose(phase) {
             try checkIOStop(AudioDeviceStop(self.device, proc), device: self.device)
         }
@@ -204,6 +243,8 @@ public final class AudioSession {
     private var captureRate: Double = 0
     private var captureFormats: [String] = []
     private var active = false
+    private var awaitingCaptureStart = false
+    private var stopRequested = false
     private var outputDeviceMonitor: OutputDeviceListMonitor?
     private var onInvalidation: ((String) -> Void)?
 
@@ -211,29 +252,78 @@ public final class AudioSession {
 
     public func start(devices: [OutputDevice], allowSingle: Bool = false,
                       onInvalidation: @escaping (String) -> Void) throws {
+        try validateStart(devices, allowSingle: allowSingle)
+        do {
+            try lifecycle.start {
+                let setup = try prepareSession(devices, onInvalidation: onInvalidation)
+                try mapCaptureError { try setup.io.start(in: lifecycle, phase: .stopCapture) }
+                try finishStart(devices, formats: setup.formats)
+            }
+        } catch {
+            clearState()
+            throw error
+        }
+    }
+
+    /// Keep AppKit responsive while CoreAudio waits for the system consent dialog.
+    public func startInteractively(devices: [OutputDevice], allowSingle: Bool = false,
+                                   onInvalidation: @escaping (String) -> Void) async throws {
+        try validateStart(devices, allowSingle: allowSingle)
+        do {
+            let setup = try prepareSession(devices, onInvalidation: onInvalidation)
+            let start = try setup.io.startOperation()
+            awaitingCaptureStart = true
+            let status = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: start())
+                }
+            }
+            awaitingCaptureStart = false
+            try mapCaptureError { try check(status, "启动采集 IOProc（设备 \(setup.io.device)）") }
+            setup.io.registerStop(in: lifecycle, phase: .stopCapture)
+            if stopRequested { throw CancellationError() }
+            try finishStart(devices, formats: setup.formats)
+        } catch {
+            let issues = stop()
+            if issues.isEmpty { throw error }
+            throw AudioFailure("\(error.localizedDescription)；清理异常：\(issues.joined(separator: "；"))")
+        }
+    }
+
+    private func validateStart(_ devices: [OutputDevice], allowSingle: Bool) throws {
         guard !active, routes.isEmpty else { throw AudioFailure("会话已启动") }
         guard devices.count >= (allowSingle ? 1 : 2) else {
             throw AudioFailure("至少需要两台输出设备，单路排障可加 --allow-single")
         }
         guard Set(devices.map(\.id)).count == devices.count else { throw AudioFailure("输出设备不可重复") }
         guard rt_atomics_lock_free() else { throw AudioFailure("当前架构的实时原子类型不支持无锁操作") }
+    }
+
+    private func prepareSession(_ devices: [OutputDevice], onInvalidation: @escaping (String) -> Void)
+        throws -> (io: IORegistration, formats: [[OutputStreamSnapshot]]) {
         self.onInvalidation = onInvalidation
-        do {
-            try lifecycle.start {
-                let formats = try devices.map { try $0.validatedFormats() }
-                let baseline = DelayBaseline.align(devices.map { $0.latency.totalMilliseconds })
-                for i in devices.indices {
-                    try startOutput(devices[i], baseline: baseline[i], formats: formats[i].map(\.description))
-                }
-                let process = try HAL.ownProcess()
-                try startCapture(excluding: process, devices: devices)
-                try registerOutputListeners(devices, formats: formats)
-                active = true
-            }
-        } catch {
-            clearState()
-            throw error
+        let formats = try devices.map { try $0.validatedFormats() }
+        let baseline = DelayBaseline.align(devices.map { $0.latency.totalMilliseconds })
+        for i in devices.indices {
+            try startOutput(devices[i], baseline: baseline[i], formats: formats[i].map(\.description))
         }
+        let process = try HAL.ownProcess()
+        let io = try mapCaptureError { try prepareCapture(excluding: process, devices: devices) }
+        return (io, formats)
+    }
+
+    private func finishStart(_ devices: [OutputDevice], formats: [[OutputStreamSnapshot]]) throws {
+        for (device, original) in zip(devices, formats) {
+            if let reason = try outputDisconnection(device, readAlive: {
+                try HAL.read(device.id, HAL.address(kAudioDevicePropertyDeviceIsAlive), UInt32(0))
+            }) { throw AudioFailure(reason) }
+            guard try device.validatedFormats() == original else {
+                throw AudioFailure("输出设备 \(device.diagnosticName) 的格式在启动期间已变化")
+            }
+        }
+        try registerOutputListeners(devices, formats: formats)
+        active = true
+        sessionLog.notice("采集 IOProc 已启动，输出路由数：\(devices.count)")
     }
 
     private func startOutput(_ device: OutputDevice, baseline: DelayBaseline, formats: [String]) throws {
@@ -247,22 +337,21 @@ public final class AudioSession {
         try check(rt_route_register(device.id, route, &io.proc), "注册输出 IOProc（设备 \(device.id)）")
         lifecycle.onClose(.unregister, io.unregister)
         try io.start(in: lifecycle, phase: .stopOutputs)
+        sessionLog.notice("输出 IOProc 已启动，设备 ID：\(device.id)")
         routes.append(Route(device: device, formats: formats, baseline: baseline, engine: route))
     }
 
-    private func startCapture(excluding process: AudioObjectID, devices: [OutputDevice]) throws {
+    private func mapCaptureError<T>(_ operation: () throws -> T) throws -> T {
         do {
-            try prepareCapture(excluding: process, devices: devices)
+            return try operation()
         } catch let failure as HALError {
-            let permissions: Set<OSStatus> = [kAudioDevicePermissionsError, 0x7065726D, 0x64656E79, OSStatus(EACCES), OSStatus(EPERM)]
-            if permissions.contains(failure.status) {
-                throw AudioFailure("系统音频录制权限被拒绝。\(capturePermissionHelp)（\(failure.localizedDescription)）")
-            }
-            throw AudioFailure("\(failure.localizedDescription)。若系统尚未授权录制，请检查\(capturePermissionHelp)")
+            let error = CaptureStartError(failure)
+            sessionLog.error("\(error.detail, privacy: .public)")
+            throw error
         }
     }
 
-    private func prepareCapture(excluding process: AudioObjectID, devices: [OutputDevice]) throws {
+    private func prepareCapture(excluding process: AudioObjectID, devices: [OutputDevice]) throws -> IORegistration {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [process])
         description.name = "mac-bt-audio 系统音频采集"
         description.isPrivate = true
@@ -270,6 +359,7 @@ public final class AudioSession {
         var tap = AudioObjectID(kAudioObjectUnknown)
         try check(AudioHardwareCreateProcessTap(description, &tap), "创建 Process Tap")
         let tapID = tap
+        sessionLog.notice("Process Tap 已创建，ID：\(tapID)")
         lifecycle.onClose(.destroyTap) { try check(AudioHardwareDestroyProcessTap(tapID), "销毁 Process Tap") }
 
         let uid = try HAL.readString(tapID, kAudioTapPropertyUID)
@@ -286,6 +376,7 @@ public final class AudioSession {
         var aggregate = AudioObjectID(kAudioObjectUnknown)
         try check(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), "创建私有 Aggregate Device")
         let aggregateID = aggregate
+        sessionLog.notice("私有 Aggregate Device 已创建，ID：\(aggregateID)")
         let io = IORegistration(device: aggregateID)
         var aggregateDestroyed = false
         lifecycle.onClose(.destroyAggregate) {
@@ -343,7 +434,7 @@ public final class AudioSession {
                 session.invalidate("私有采集流格式已变化")
             }
         }
-        try io.start(in: lifecycle, phase: .stopCapture)
+        return io
     }
 
     private func registerOutputListeners(_ devices: [OutputDevice], formats: [[OutputStreamSnapshot]]) throws {
@@ -444,6 +535,10 @@ public final class AudioSession {
 
     @discardableResult
     public func stop() -> [String] {
+        if awaitingCaptureStart {
+            stopRequested = true
+            return []
+        }
         active = false
         let issues = lifecycle.close()
         clearState()
@@ -452,6 +547,7 @@ public final class AudioSession {
 
     private func clearState() {
         active = false
+        stopRequested = false
         routes.removeAll()
         capture = CaptureMemory()
         captureRate = 0

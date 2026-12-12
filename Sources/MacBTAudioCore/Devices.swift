@@ -301,7 +301,7 @@ public struct OutputHardwareStatus: Sendable {
     public let streams: [Stream]
 }
 
-struct OutputStreamSnapshot {
+struct OutputStreamSnapshot: Equatable {
     let id: AudioStreamID
     let virtual: StreamFormat
     let description: String

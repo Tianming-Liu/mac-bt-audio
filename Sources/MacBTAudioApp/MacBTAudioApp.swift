@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.action = #selector(toggleControls)
         statusItem.button?.toolTip = "MacBTAudio"
         popover.behavior = .transient
-        popover.contentViewController = hostControls(showsObstructionHint: false)
+        popover.contentViewController = hostControls()
         observeStatusImage()
 
         sampling = Task { [weak self] in
@@ -57,6 +57,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shutdown()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.isStarting else { return .terminateNow }
+        Task {
+            await model.cancelStartupAndWait()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     private func claimInstance() -> Bool {
         guard let bundleID = Bundle.main.bundleIdentifier else { return true }
         let currentPID = ProcessInfo.processInfo.processIdentifier
@@ -86,22 +95,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func observeStatusImage() {
-        let isRunning = withObservationTracking {
-            model.isRunning
+        let state = withObservationTracking {
+            model.syncState
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeStatusImage() }
         }
-        let description = isRunning ? "MacBTAudio，同步中" : "MacBTAudio，已停止"
-        let image = NSImage(systemSymbolName: isRunning ? "hifispeaker.2.fill" : "hifispeaker.2",
+        let description = "MacBTAudio，\(state.title)"
+        let image = NSImage(systemSymbolName: state == .syncing ? "hifispeaker.2.fill" : "hifispeaker.2",
                             accessibilityDescription: description)
         image?.isTemplate = true
         statusItem?.button?.image = image
         statusItem?.button?.setAccessibilityLabel(description)
     }
 
-    private func hostControls(showsObstructionHint: Bool) -> NSHostingController<MenuPanel> {
-        NSHostingController(rootView: MenuPanel(model: model, quit: { [weak self] in self?.quit() },
-                                                showsObstructionHint: showsObstructionHint))
+    private func hostControls() -> NSHostingController<MenuPanel> {
+        NSHostingController(rootView: MenuPanel(model: model, quit: { NSApp.terminate(nil) }))
     }
 
     @objc private func toggleControls() {
@@ -156,13 +164,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeFallbackPanel() -> ControlPanel {
-        let host = hostControls(showsObstructionHint: true)
+        let host = hostControls()
         let size = host.view.fittingSize
         let panel = ControlPanel(contentRect: NSRect(origin: .zero, size: size),
-                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
         panel.title = "MacBTAudio"
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
         panel.contentViewController = host
+        if let frame = host.view.superview {
+            let material = NSVisualEffectView(frame: frame.bounds)
+            material.material = .hudWindow
+            material.blendingMode = .behindWindow
+            material.state = .active
+            material.autoresizingMask = [.width, .height]
+            material.wantsLayer = true
+            material.layer?.cornerRadius = 14
+            material.layer?.masksToBounds = true
+            frame.addSubview(material, positioned: .below, relativeTo: host.view)
+        }
         panel.isFloatingPanel = true
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -178,13 +201,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.shutdown()
     }
 
-    private func quit() {
-        shutdown()
-        NSApp.terminate(nil)
-    }
 }
 
 private final class ControlPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.charactersIgnoringModifiers == "\u{1B}" {
             cancelOperation(nil)

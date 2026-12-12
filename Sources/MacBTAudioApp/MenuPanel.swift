@@ -2,110 +2,138 @@ import AppKit
 import MacBTAudioCore
 import SwiftUI
 
+extension MenuModel.SyncState {
+    var title: String {
+        switch self {
+        case .idle: "未启动"
+        case .waiting: "等待系统音频"
+        case .syncing: "正在同步"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .idle: .secondary
+        case .waiting: .orange
+        case .syncing: .green
+        }
+    }
+}
+
 struct MenuPanel: View {
     let model: MenuModel
     let quit: () -> Void
-    let showsObstructionHint: Bool
     @State private var showsDiagnostics = false
     @State private var settingsOpenFailed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(14)
+            header
+                .padding(.bottom, 11)
+            if let notice {
+                banner(notice)
+                    .padding(.bottom, 10)
+            }
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
                     if model.devices.isEmpty {
-                        Text("未检测到输出设备").foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 90)
+                        Text("未检测到输出设备")
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 18)
                     }
                     ForEach(model.devices, id: \.uid) { device in
-                        DeviceCard(model: model, device: device)
+                        if device.uid != model.devices.first?.uid { Divider() }
+                        DeviceRow(model: model, device: device)
                     }
-                    DisclosureGroup("实时状态", isExpanded: $showsDiagnostics) {
-                        diagnostics.padding(.top, 6)
+                    if showsDiagnostics {
+                        Divider()
+                        diagnostics.padding(.vertical, 10)
                     }
                 }
-                .padding(14)
             }
-            .frame(maxHeight: 420)
+            .frame(maxHeight: 380)
             Divider()
             HStack {
-                Button("退出", action: quit)
-                Spacer()
-                if model.isRunning {
-                    Button("停止同步", action: model.stop).keyboardShortcut(.defaultAction)
-                } else {
-                    Button("开始同步", action: model.start).keyboardShortcut(.defaultAction)
-                        .disabled(model.selectedDevices.isEmpty)
+                DisclosureButton(title: "实时状态", expanded: showsDiagnostics) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showsDiagnostics.toggle() }
                 }
+                Spacer()
+                Button("退出", action: quit)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
-            .padding(14)
+            .font(.callout)
+            .padding(.top, 10)
         }
-        .frame(width: 410)
+        .padding(14)
+        .frame(width: 380)
         .fixedSize(horizontal: false, vertical: true)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("MacBTAudio").font(.headline)
-                Spacer()
-                Label(model.isRunning ? "同步中" : "已停止",
-                      systemImage: model.isRunning ? "waveform" : "circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Text("MacBTAudio").font(.headline)
+            Spacer(minLength: 4)
+            HStack(spacing: 5) {
+                Circle().fill(model.syncState.color).frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(model.syncState.title).font(.caption).foregroundStyle(.secondary)
             }
-            if showsObstructionHint {
-                banner {
-                    Text("菜单栏图标可能被刘海或状态栏空间遮挡，已自动弹出控制窗口。可随时再次打开 MacBTAudio 呼出。")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            Button(model.isRunning ? "停止同步" : "开始同步") {
+                if model.isRunning { model.stop() } else { model.start() }
             }
-            switch model.selectedDevices.count {
-            case 0: Text("请选择输出设备").foregroundStyle(.secondary)
-            case 1: Text("当前仅选 1 台设备").foregroundStyle(.secondary)
-            default: Text("已选 \(model.selectedDevices.count) 台设备").foregroundStyle(.secondary)
-            }
-            if let message = model.message {
-                banner {
-                    Label(message, systemImage: "exclamationmark.circle")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if let hint = model.permissionHint {
-                banner {
-                    Text(hint).fixedSize(horizontal: false, vertical: true)
-                    Button("打开隐私设置") {
-                        Task { await openPrivacySettings() }
-                    }
+            .buttonStyle(.borderedProminent)
+            .tint(model.isRunning ? Color.secondary : Color.accentColor)
+            .disabled(model.isStarting || (!model.isRunning && model.selectedDevices.isEmpty))
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private var notice: String? {
+        if let message = model.message { return message }
+        if let hint = model.permissionHint { return hint }
+        if model.isStarting { return "正在启动。若系统请求录制权限，请在系统提示中确认。" }
+        if model.syncState == .waiting {
+            return (model.capture?.audibleFrames ?? 0) > 0 ? "正在等待所选设备的输出路由运行。" : "正在等待播放音频。"
+        }
+        return nil
+    }
+
+    private func banner(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: model.message == nil ? "info.circle" : "exclamationmark.circle")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(text).fixedSize(horizontal: false, vertical: true)
+                if model.startupFailed || model.permissionHint != nil {
+                    Button("打开隐私设置") { Task { await openPrivacySettings() } }
+                        .controlSize(.small)
                     if settingsOpenFailed {
-                        Text("请从苹果菜单打开系统设置，再进入「隐私与安全性」。")
+                        Text("请从系统设置打开「隐私与安全性 → 屏幕与系统音频录制」。")
                             .foregroundStyle(.secondary)
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.callout)
-    }
-
-    private func banner<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(9)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+        .padding(9)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var diagnostics: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 9) {
             if let capture = model.capture {
-                Text("采集 \(sampleRate(capture.sampleRate)) · 非零帧 \(capture.audibleFrames)")
+                Text("采集率 \(formatRate(capture.measuredSampleRate ?? capture.sampleRate)) · 非零帧 \(capture.audibleFrames)")
                 ForEach(model.routes, id: \.device.uid) { route in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(route.device.name).fontWeight(.medium)
                         Text("平滑水位 \(decimal(route.filteredRingMilliseconds)) ms · 校正 \(route.correctionPPM) ppm")
-                        Text("欠载 \(route.underruns) · 溢出 \(route.overflows) · 重同步 \(route.resyncs)")
                         Text("非零输出帧 \(route.outputAudibleFrames)")
+                        Text("欠载 \(route.underruns) · 溢出 \(route.overflows) · 重同步 \(route.resyncs)")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -132,9 +160,11 @@ struct MenuPanel: View {
     }
 }
 
-private struct DeviceCard: View {
+private struct DeviceRow: View {
     let model: MenuModel
     let device: OutputDevice
+    @State private var showsDelay = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var settings: DevicePreferences { model.settings(for: device.uid) }
     private var delay: Int { model.effectiveDelay(uid: device.uid) }
@@ -142,81 +172,132 @@ private struct DeviceCard: View {
 
     private var symbol: String {
         switch device.transport {
-        case "Bluetooth": device.name.localizedCaseInsensitiveContains("speaker") ||
-            device.name.contains("音箱") ? "hifispeaker" : "headphones"
+        case "Bluetooth":
+            device.name.localizedCaseInsensitiveContains("speaker") || device.name.contains("音箱")
+                ? "hifispeaker" : "headphones"
         case "Built-in": "speaker.wave.2"
-        case "USB": "cable.connector"
         case "Wired": "headphones"
+        case "USB": "cable.connector"
         default: "hifispeaker"
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
                 Toggle(isOn: Binding(get: { model.isSelected(device.uid) },
                                      set: { model.setSelected($0, uid: device.uid) })) {
-                    Label(device.name, systemImage: symbol).font(.headline)
+                    Text(device.name)
                 }
+                .labelsHidden()
                 .toggleStyle(.checkbox)
-                .disabled(model.isRunning)
-                Spacer(minLength: 4)
-                if device.isDefault { Text("默认输出").font(.caption).foregroundStyle(.secondary) }
-            }
-            Text("\(sampleRate(device.sampleRate)) · 上报延迟 \(decimal(device.latency.totalMilliseconds)) ms")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let warning = model.hardwareWarnings[device.uid] {
-                Label(warning, systemImage: "speaker.slash")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
-            }
-            Divider()
-            HStack {
-                Slider(value: Binding(get: { Double(settings.volume) },
-                                      set: { value in model.setVolume(Int(value.rounded()), uid: device.uid) }),
-                       in: 0...100, step: 1) {
-                    Text("音量")
+                .disabled(model.isRunning || model.isStarting)
+                Label(device.name, systemImage: symbol)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+                if device.isDefault {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.secondary)
+                        .help("系统默认输出").accessibilityLabel("系统默认输出")
                 }
-                Text("\(settings.volume)%").monospacedDigit()
-                    .frame(width: 42, alignment: .trailing)
-                Toggle(isOn: Binding(get: { settings.muted }, set: { model.setMuted($0, uid: device.uid) })) {
+                Spacer(minLength: 0)
+                if let warning = model.hardwareWarnings[device.uid] {
+                    Text(warning).font(.caption).foregroundStyle(.secondary)
+                }
+                DisclosureButton(title: "\(device.name) 延迟校准", expanded: showsDelay, iconOnly: true) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showsDelay.toggle() }
+                }
+            }
+            HStack(spacing: 8) {
+                Button {
+                    model.setMuted(!settings.muted, uid: device.uid)
+                } label: {
                     Image(systemName: settings.muted ? "speaker.slash.fill" : "speaker.wave.2")
-                        .accessibilityLabel(settings.muted ? "取消静音" : "静音")
+                        .frame(width: 24, height: 22)
                 }
-                .toggleStyle(.button)
-                .help(settings.muted ? "取消静音" : "静音")
-                .accessibilityLabel("独立静音")
-            }
-            HStack {
-                Slider(value: Binding(get: { Double(delay) },
-                                      set: { value in model.setDelay(.manual(Int(value.rounded())), uid: device.uid) }),
-                       in: 0...Double(maximumDelay), step: 1) {
-                    Text("延迟")
-                }
-                Text("\(delay) ms").monospacedDigit().frame(width: 54, alignment: .trailing)
-            }
-            HStack(spacing: 6) {
-                Text(settings.delay == .automatic ? "自动" : "手动")
+                .buttonStyle(.borderless)
+                .foregroundStyle(settings.muted ? Color.accentColor : Color.secondary)
+                .help(settings.muted ? "取消静音" : "独立静音")
+                .accessibilityLabel(settings.muted ? "\(device.name) 取消静音" : "\(device.name) 独立静音")
+                Slider(value: Binding(get: { Double(settings.volume) },
+                                      set: { model.setVolume(Int($0.rounded()), uid: device.uid) }),
+                       in: 0...100) { Text("\(device.name) 音量") }
+                    .labelsHidden()
+                    .accessibilityValue("\(settings.volume)%")
+                Text("\(settings.volume)%").monospacedDigit()
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button("−1 ms") { model.setDelay(.manual(delay - 1), uid: device.uid) }
-                    .disabled(delay == 0)
-                Button("+1 ms") { model.setDelay(.manual(delay + 1), uid: device.uid) }
-                    .disabled(delay == maximumDelay)
-                Button("Auto") { model.setDelay(.automatic, uid: device.uid) }
-                    .disabled(settings.delay == .automatic)
-                    .help("恢复自动延迟")
-                    .accessibilityLabel("恢复自动延迟")
+                    .frame(width: 37, alignment: .trailing)
             }
+            if showsDelay { delayControls }
         }
         .font(.callout)
         .controlSize(.small)
-        .padding(10)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 9)
+    }
+
+    private var delayControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("延迟").foregroundStyle(.secondary)
+                Slider(value: Binding(get: { Double(delay) },
+                                      set: { model.setDelay(.manual(Int($0.rounded())), uid: device.uid) }),
+                       in: 0...Double(maximumDelay)) { Text("\(device.name) 延迟") }
+                    .labelsHidden()
+                    .accessibilityValue("\(delay) ms")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: adjustDelay(by: 1)
+                        case .decrement: adjustDelay(by: -1)
+                        @unknown default: break
+                        }
+                    }
+                Text("\(delay) ms").monospacedDigit()
+                    .frame(width: 52, alignment: .trailing)
+            }
+            HStack(spacing: 6) {
+                Spacer()
+                Button("−1") { adjustDelay(by: -1) }
+                    .disabled(delay == 0)
+                    .accessibilityLabel("延迟减少 1 毫秒")
+                Button("+1") { adjustDelay(by: 1) }
+                    .disabled(delay == maximumDelay)
+                    .accessibilityLabel("延迟增加 1 毫秒")
+                Button("Auto") { model.setDelay(.automatic, uid: device.uid) }
+                    .disabled(settings.delay == .automatic)
+                    .help("恢复自动延迟")
+            }
+        }
+        .padding(.leading, 4)
+        .padding(.bottom, 2)
+    }
+
+    private func adjustDelay(by offset: Int) {
+        model.setDelay(.manual(delay + offset), uid: device.uid)
+    }
+}
+
+private struct DisclosureButton: View {
+    let title: String
+    let expanded: Bool
+    var iconOnly = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .frame(width: 12)
+                if !iconOnly { Text(title) }
+            }
+            .frame(minWidth: iconOnly ? 22 : nil, minHeight: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel(title)
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+        .help(title)
     }
 }
 
@@ -224,6 +305,6 @@ private func decimal(_ value: Double) -> String {
     value.formatted(.number.precision(.fractionLength(0...1)))
 }
 
-private func sampleRate(_ value: Double) -> String {
-    value > 0 ? "\(decimal(value / 1000)) kHz" : "采样率未知"
+private func formatRate(_ value: Double) -> String {
+    value > 0 ? "\(decimal(value / 1000)) kHz" : "未知"
 }
