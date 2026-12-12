@@ -5,6 +5,7 @@ import SwiftUI
 struct MenuPanel: View {
     let model: MenuModel
     let quit: () -> Void
+    let showsObstructionHint: Bool
     @State private var showsDiagnostics = false
     @State private var settingsOpenFailed = false
 
@@ -43,14 +44,6 @@ struct MenuPanel: View {
         }
         .frame(width: 410)
         .fixedSize(horizontal: false, vertical: true)
-        .task {
-            model.refreshDevices()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                model.refreshDevices()
-            }
-        }
     }
 
     private var header: some View {
@@ -62,6 +55,12 @@ struct MenuPanel: View {
                       systemImage: model.isRunning ? "waveform" : "circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            if showsObstructionHint {
+                banner {
+                    Text("菜单栏图标可能被刘海或状态栏空间遮挡，已自动弹出控制窗口。可随时再次打开 MacBTAudio 呼出。")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             switch model.selectedDevices.count {
             case 0: Text("请选择输出设备").foregroundStyle(.secondary)

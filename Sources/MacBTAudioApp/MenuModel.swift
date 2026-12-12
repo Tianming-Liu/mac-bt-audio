@@ -63,6 +63,11 @@ final class MenuModel {
         observation = nil
     }
 
+    func shutdown() {
+        stopObservingDevices()
+        stop()
+    }
+
     @discardableResult
     func refreshDevices() -> Bool {
         do {
