@@ -84,7 +84,16 @@ install -m 755 "$binary" "$bundle/Contents/MacOS/MacBTAudioApp"
 install -m 644 scripts/MacBTAudio.Info.plist "$bundle/Contents/Info.plist"
 
 plutil -lint "$bundle/Contents/Info.plist"
-codesign --force --deep --sign - "$bundle"
+IDENTITY="${SIGN_IDENTITY:-}"
+if [[ -z "$IDENTITY" ]]; then
+    IDENTITY="$(security find-identity -v -p codesigning |
+        awk '/"Apple Development:/ && !found { print $2; found = 1 }')"
+    if [[ -z "$IDENTITY" ]]; then
+        IDENTITY=-
+        printf '未找到有效的 Apple Development 证书，使用 ad-hoc 签名。\n' >&2
+    fi
+fi
+codesign --force --deep --sign "$IDENTITY" "$bundle"
 codesign --verify --deep --strict "$bundle"
 rm -rf dist/MacBTAudio.app
 mv "$bundle" dist/MacBTAudio.app
@@ -93,3 +102,6 @@ printf '已生成 %s/dist/MacBTAudio.app\n' "$PWD"
 if "$install_app"; then
     install_bundle
 fi
+
+printf '签名身份：%s\n' "$IDENTITY"
+codesign -d -r - dist/MacBTAudio.app
