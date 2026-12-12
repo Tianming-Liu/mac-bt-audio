@@ -108,7 +108,7 @@ struct MenuPanel: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 7) {
                 Text(text).fixedSize(horizontal: false, vertical: true)
-                if model.startupFailed || model.permissionHint != nil {
+                if model.showsPrivacySettings {
                     Button("打开隐私设置") { Task { await openPrivacySettings() } }
                         .controlSize(.small)
                     if settingsOpenFailed {

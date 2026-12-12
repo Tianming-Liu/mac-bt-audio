@@ -279,9 +279,9 @@ public final class AudioSession {
                 }
             }
             awaitingCaptureStart = false
-            try mapCaptureError { try check(status, "启动采集 IOProc（设备 \(setup.io.device)）") }
             setup.io.registerStop(in: lifecycle, phase: .stopCapture)
             if stopRequested { throw CancellationError() }
+            try mapCaptureError { try check(status, "启动采集 IOProc（设备 \(setup.io.device)）") }
             try finishStart(devices, formats: setup.formats)
         } catch {
             let issues = stop()
@@ -291,7 +291,7 @@ public final class AudioSession {
     }
 
     private func validateStart(_ devices: [OutputDevice], allowSingle: Bool) throws {
-        guard !active, routes.isEmpty else { throw AudioFailure("会话已启动") }
+        guard !active, !awaitingCaptureStart, routes.isEmpty else { throw AudioFailure("会话已启动") }
         guard devices.count >= (allowSingle ? 1 : 2) else {
             throw AudioFailure("至少需要两台输出设备，单路排障可加 --allow-single")
         }

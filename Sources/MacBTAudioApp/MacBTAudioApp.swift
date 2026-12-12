@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var panel: ControlPanel?
     private var sampling: Task<Void, Never>?
+    private var terminationTimeout: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard claimInstance() else {
@@ -58,12 +59,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminationTimeout != nil { return .terminateLater }
         guard model.isStarting else { return .terminateNow }
+        model.stop()
+        // AppKit waits for the reply in its modal run loop.
+        let timeout = Timer(timeInterval: 1.5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.replyToTermination(sender) }
+        }
+        terminationTimeout = timeout
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        RunLoop.main.add(timeout, forMode: .common)
         Task {
             await model.cancelStartupAndWait()
-            sender.reply(toApplicationShouldTerminate: true)
+            replyToTermination(sender)
         }
         return .terminateLater
+    }
+
+    private func replyToTermination(_ sender: NSApplication) {
+        guard let terminationTimeout else { return }
+        self.terminationTimeout = nil
+        terminationTimeout.invalidate()
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     private func claimInstance() -> Bool {
@@ -171,18 +188,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.title = "MacBTAudio"
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.contentViewController = host
-        if let frame = host.view.superview {
-            let material = NSVisualEffectView(frame: frame.bounds)
-            material.material = .hudWindow
-            material.blendingMode = .behindWindow
-            material.state = .active
-            material.autoresizingMask = [.width, .height]
-            material.wantsLayer = true
-            material.layer?.cornerRadius = 14
-            material.layer?.masksToBounds = true
-            frame.addSubview(material, positioned: .below, relativeTo: host.view)
-        }
+        let material = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        material.material = .hudWindow
+        material.blendingMode = .behindWindow
+        material.state = .active
+        material.wantsLayer = true
+        material.layer?.cornerRadius = 14
+        material.layer?.masksToBounds = true
+
+        let container = NSViewController()
+        container.view = material
+        container.addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        material.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: material.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: material.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: material.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: material.bottomAnchor),
+        ])
+        panel.contentViewController = container
         panel.isFloatingPanel = true
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true

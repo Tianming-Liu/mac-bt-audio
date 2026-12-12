@@ -24,6 +24,10 @@ final class MenuModel {
         case idle, waiting, syncing
     }
 
+    private enum StartupFailure {
+        case capture, other
+    }
+
     private let log = Logger(subsystem: "com.local.mac-bt-audio.app", category: "Sync")
     private(set) var devices: [OutputDevice] = []
     private(set) var isRunning = false
@@ -34,7 +38,7 @@ final class MenuModel {
     private(set) var capture: CaptureStatus?
     private(set) var routes: [RouteStatus] = []
     private(set) var hardwareWarnings: [String: String] = [:]
-    private(set) var startupFailed = false
+    private var startupFailure: StartupFailure?
 
     private var preferences: Preferences
     private var runningIDs: [String: AudioDeviceID] = [:]
@@ -58,6 +62,8 @@ final class MenuModel {
     }
 
     var selectedDevices: [OutputDevice] { devices.filter { isSelected($0.uid) } }
+    var startupFailed: Bool { startupFailure != nil }
+    var showsPrivacySettings: Bool { startupFailure == .capture || permissionHint != nil }
 
     func observeDevices() {
         guard observation == nil else { return }
@@ -153,7 +159,7 @@ final class MenuModel {
         guard !isRunning, !isStarting else { return nil }
         message = nil
         permissionHint = nil
-        startupFailed = false
+        startupFailure = nil
         guard refreshDevices() else { return nil }
         let outputs = selectedDevices
         guard !outputs.isEmpty else { return nil }
@@ -165,22 +171,30 @@ final class MenuModel {
     }
 
     func cancelStartupAndWait() async {
-        startup?.cancel()
+        stop()
         await startup?.value
     }
 
-    private func start(_ outputs: [OutputDevice]) async {
+    private func start(_ initialOutputs: [OutputDevice]) async {
         defer {
             isStarting = false
             startup = nil
         }
         let onInvalidation: (String) -> Void = { [weak self] reason in self?.sessionInvalidated(reason) }
+        var outputs = initialOutputs
         do {
+            try Task.checkCancellation()
             do {
                 try await session.startInteractively(devices: outputs, allowSingle: true, onInvalidation: onInvalidation)
             } catch let error as CaptureStartError where error.kind == .timedOut {
                 // The system prompt can outlast the first HAL request. Retry once with a fresh session.
                 try Task.checkCancellation()
+                let didRefresh = refreshDevices()
+                outputs = selectedDevices
+                guard didRefresh, !outputs.isEmpty else {
+                    clearRun()
+                    return
+                }
                 log.notice("采集启动超时，重新建立会话一次")
                 try await session.startInteractively(devices: outputs, allowSingle: true, onInvalidation: onInvalidation)
             }
@@ -196,7 +210,13 @@ final class MenuModel {
             startedAt = .now
             isRunning = true
             sampleStatus()
+        } catch is CancellationError {
+            stop(reportIssues: false)
         } catch {
+            guard !Task.isCancelled else {
+                stop(reportIssues: false)
+                return
+            }
             let detail = error.localizedDescription.replacingOccurrences(
                 of: capturePermissionHelp,
                 with: "系统设置 → 隐私与安全性 → 屏幕与系统音频录制。授权后请退出并重新打开 MacBTAudio。"
@@ -204,21 +224,22 @@ final class MenuModel {
             stop()
             let cleanup = message.map { "\n\($0)" } ?? ""
             message = "启动同步失败。\(detail)\(cleanup)"
-            startupFailed = true
+            startupFailure = error is CaptureStartError ? .capture : .other
         }
     }
 
-    func stop() {
+    func stop(reportIssues: Bool = true) {
+        startup?.cancel()
         let issues = session.stop()
         clearRun()
-        startupFailed = false
+        startupFailure = nil
         permissionHint = nil
-        message = issues.isEmpty ? nil : "停止同步时遇到问题。\(issues.joined(separator: "。"))"
+        message = reportIssues && !issues.isEmpty ? "停止同步时遇到问题。\(issues.joined(separator: "。"))" : nil
     }
 
     private func sessionInvalidated(_ reason: String) {
         clearRun()
-        startupFailed = false
+        startupFailure = nil
         permissionHint = nil
         refreshDevices()
         message = reason

@@ -26,6 +26,8 @@ private final class TestSession: SessionControlling {
     var captureStatus: CaptureStatus?
     var startErrors: [Error] = []
     var startAttempts = 0
+    var onStart: (() -> Void)?
+    var stopIssues: [String] = []
     var statuses: [RouteStatus] = []
     var started: [AudioDeviceID] = []
     var changes: [Change] = []
@@ -34,6 +36,7 @@ private final class TestSession: SessionControlling {
     func startInteractively(devices: [OutputDevice], allowSingle: Bool,
                             onInvalidation: @escaping (String) -> Void) async throws {
         startAttempts += 1
+        onStart?()
         if !startErrors.isEmpty { throw startErrors.removeFirst() }
         started = devices.map(\.id)
         invalidation = onInvalidation
@@ -42,7 +45,7 @@ private final class TestSession: SessionControlling {
     func stop() -> [String] {
         started = []
         invalidation = nil
-        return []
+        return stopIssues
     }
 
     func setVolume(_ value: Int, device id: AudioDeviceID) throws { changes.append(.volume(value, id)) }
@@ -69,9 +72,26 @@ private final class TestSession: SessionControlling {
         #expect(!model.isRunning)
         #expect(model.isSelected("headset"))
         #expect(model.startupFailed)
+        #expect(model.showsPrivacySettings)
         #expect(model.syncState == .idle)
         #expect(session.startAttempts == 1)
         #expect(model.message?.contains("重新打开 MacBTAudio") == true)
+    }
+}
+
+@Test @MainActor func outputStartupFailureDoesNotOfferPrivacySettings() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        session.startErrors = [AudioFailure("分配输出缓冲区失败")]
+        let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
+                              hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        await model.start()?.value
+
+        #expect(model.startupFailed)
+        #expect(model.message?.contains("分配输出缓冲区失败") == true)
+        #expect(!model.showsPrivacySettings)
     }
 }
 
@@ -92,15 +112,18 @@ private final class TestSession: SessionControlling {
         await model.start()?.value
         model.sampleStatus(now: .now + .seconds(4))
         #expect(model.permissionHint == nil)
+        #expect(!model.showsPrivacySettings)
         #expect(model.syncState == .waiting)
 
         let afterFiveSeconds = ContinuousClock.now + .seconds(5)
         model.sampleStatus(now: afterFiveSeconds)
         #expect(model.permissionHint?.contains("尚未采集到有声帧") == true)
+        #expect(model.showsPrivacySettings)
 
         session.captureStatus = capture(audibleFrames: 1)
         model.sampleStatus(now: afterFiveSeconds)
         #expect(model.permissionHint == nil)
+        #expect(!model.showsPrivacySettings)
         #expect(model.syncState == .waiting)
 
         let device = try #require(model.selectedDevices.first)
@@ -195,6 +218,75 @@ private final class TestSession: SessionControlling {
         #expect(model.syncState == .idle)
         #expect(model.startupFailed)
         #expect(model.message?.contains("超时") == true)
+    }
+}
+
+@Test @MainActor func stoppingBeforeCaptureTimeoutPreventsRetry() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        session.startErrors = [CaptureStartError(HALError(operation: "启动采集 IOProc", status: MACH_RCV_TIMED_OUT))]
+        let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
+                              hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        session.onStart = { [weak model] in model?.stop() }
+        await model.start()?.value
+
+        #expect(session.startAttempts == 1)
+        #expect(!model.isStarting)
+        #expect(!model.isRunning)
+        #expect(model.syncState == .idle)
+        #expect(!model.startupFailed)
+        #expect(model.message == nil)
+    }
+}
+
+@Test @MainActor func startupCancellationDoesNotShowFailure() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        session.startErrors = [CancellationError()]
+        session.stopIssues = ["清理失败"]
+        let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
+                              hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        await model.start()?.value
+
+        #expect(!model.isStarting)
+        #expect(model.syncState == .idle)
+        #expect(!model.startupFailed)
+        #expect(model.message == nil)
+    }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func captureTimeoutRefreshesSelectedDevices(reconnected: Bool) async throws {
+    try await withPreferences { _, store in
+        var online = [output("headset", id: 2)]
+        let session = TestSession()
+        session.startErrors = [CaptureStartError(HALError(operation: "启动采集 IOProc", status: MACH_RCV_TIMED_OUT))]
+        session.onStart = { online = reconnected ? [output("headset", id: 15)] : [] }
+        let model = MenuModel(store: store, session: session, enumerate: { online }, hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        model.setVolume(37, uid: "headset")
+        await model.start()?.value
+
+        #expect(!model.isStarting)
+        #expect(model.isSelected("headset"))
+        if reconnected {
+            #expect(session.startAttempts == 2)
+            #expect(model.isRunning)
+            #expect(session.started == [15])
+            #expect(session.changes.contains(.volume(37, 15)))
+            model.setMuted(true, uid: "headset")
+            #expect(session.changes.last == .mute(true, 15))
+        } else {
+            #expect(session.startAttempts == 1)
+            #expect(model.selectedDevices.isEmpty)
+            #expect(!model.isRunning)
+            #expect(model.syncState == .idle)
+        }
     }
 }
 
