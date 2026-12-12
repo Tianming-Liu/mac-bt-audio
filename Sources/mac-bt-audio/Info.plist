@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.mac-bt-audio.cli</string>
+    <key>CFBundleName</key>
+    <string>mac-bt-audio</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>读取系统播放的音频，并同步转发到所选输出设备。</string>
+</dict>
+</plist>
