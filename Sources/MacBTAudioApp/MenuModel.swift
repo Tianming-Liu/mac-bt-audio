@@ -148,8 +148,10 @@ final class MenuModel {
 
     func isSelected(_ uid: String) -> Bool { preferences.selectedUIDs.contains(uid) }
 
-    func setSelected(_ selected: Bool, uid: String) {
-        guard isIdle, devices.contains(where: { $0.uid == uid }) else { return }
+    @discardableResult
+    func setSelected(_ selected: Bool, uid: String) -> Task<Void, Never>? {
+        guard !isStarting, devices.contains(where: { $0.uid == uid }),
+              isSelected(uid) != selected else { return nil }
         if selected {
             preferences.selectedUIDs.insert(uid)
         } else {
@@ -157,6 +159,14 @@ final class MenuModel {
         }
         store.save(preferences)
         refreshHardwareLevels()
+
+        guard isRunning else { return nil }
+        if selectedDevices.isEmpty {
+            stop()
+            return nil
+        }
+        stop(reportIssues: false)
+        return start()
     }
 
     func effectiveDelay(uid: String) -> Int {

@@ -28,6 +28,7 @@ private final class TestSession: SessionControlling {
     var startAttempts = 0
     var onStart: (() -> Void)?
     var stopIssues: [String] = []
+    var stopCount = 0
     var statuses: [RouteStatus] = []
     var started: [AudioDeviceID] = []
     var changes: [Change] = []
@@ -43,6 +44,7 @@ private final class TestSession: SessionControlling {
     }
 
     func stop() -> [String] {
+        stopCount += 1
         started = []
         invalidation = nil
         return stopIssues
@@ -124,6 +126,88 @@ private final class TestHardware {
         #expect(session.changes == [.volume(100, 2), .mute(false, 2), .delay(nil, 2)])
         #expect(model.displayedVolume(uid: "headset") == 100)
         #expect(hardware.volume == 50)
+    }
+}
+
+@Test @MainActor func changingSelectionWhileRunningRestartsWithSelectedOutputs() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let online = [output("speaker", id: 1), output("headset", id: 2)]
+        let model = MenuModel(store: store, session: session, enumerate: { online }, hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "speaker")
+        await model.start()?.value
+        #expect(session.started == [1])
+        session.stopIssues = ["清理提示"]
+
+        let addition = try #require(model.setSelected(true, uid: "headset"))
+        #expect(session.stopCount == 1)
+        #expect(session.started.isEmpty)
+        #expect(model.isStarting)
+        #expect(model.message == nil)
+        #expect(store.load().selectedUIDs == ["speaker", "headset"])
+        #expect(model.hardwareWarnings["headset"] == "系统已静音")
+        await addition.value
+        #expect(model.isRunning)
+        #expect(session.startAttempts == 2)
+        #expect(session.started == [1, 2])
+
+        await model.setSelected(false, uid: "speaker")?.value
+        #expect(model.isRunning)
+        #expect(session.stopCount == 2)
+        #expect(session.startAttempts == 3)
+        #expect(session.started == [2])
+        #expect(store.load().selectedUIDs == ["headset"])
+        #expect(model.hardwareWarnings["speaker"] == nil)
+    }
+}
+
+@Test @MainActor func deselectingLastOutputWhileRunningStopsSync() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let model = MenuModel(store: store, session: session, enumerate: { [output("headset", id: 2)] },
+                              hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "headset")
+        await model.start()?.value
+        #expect(model.isRunning)
+        session.stopIssues = ["恢复系统输出失败"]
+
+        model.setSelected(false, uid: "headset")
+
+        #expect(session.stopCount == 1)
+        #expect(session.startAttempts == 1)
+        #expect(session.started.isEmpty)
+        #expect(model.syncState == .idle)
+        #expect(!model.isRunning)
+        #expect(!model.isStarting)
+        #expect(model.selectedDevices.isEmpty)
+        #expect(model.hardwareWarnings.isEmpty)
+        #expect(store.load().selectedUIDs.isEmpty)
+        #expect(model.message?.contains("恢复系统输出失败") == true)
+    }
+}
+
+@Test @MainActor func startingSyncBlocksSelectionChanges() async throws {
+    try await withPreferences { _, store in
+        let session = TestSession()
+        let online = [output("speaker", id: 1), output("headset", id: 2)]
+        let model = MenuModel(store: store, session: session, enumerate: { online }, hardwareStatus: hardwareStatus)
+        model.refreshDevices()
+        model.setSelected(true, uid: "speaker")
+        let startup = try #require(model.start())
+        #expect(model.isStarting)
+
+        model.setSelected(true, uid: "headset")
+        model.setSelected(false, uid: "speaker")
+
+        #expect(model.selectedDevices.map(\.uid) == ["speaker"])
+        #expect(store.load().selectedUIDs == ["speaker"])
+        await startup.value
+        #expect(model.isRunning)
+        #expect(session.started == [1])
+        #expect(session.startAttempts == 1)
+        #expect(session.stopCount == 0)
     }
 }
 
@@ -301,8 +385,6 @@ func idleControlsFallBackForEachUnsupportedProperty(canSetVolume: Bool) async th
         model.setSelected(true, uid: "headset")
         #expect(model.effectiveDelay(uid: "speaker") == 100)
         await model.start()?.value
-        model.setSelected(false, uid: "headset")
-        #expect(model.selectedDevices.count == 2)
 
         model.setDelay(.manual(120), uid: "speaker")
         #expect(session.changes.last == .delay(120, 1))

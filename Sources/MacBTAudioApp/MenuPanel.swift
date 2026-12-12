@@ -109,6 +109,8 @@ struct MenuPanel: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(text).fixedSize(horizontal: false, vertical: true)
                 if model.showsPrivacySettings {
+                    Text("若此前曾升级重装，请在系统设置中点减号（-）删掉旧 MacBTAudio 条目后重启应用。")
+                        .fixedSize(horizontal: false, vertical: true)
                     Button("打开隐私设置") { Task { await openPrivacySettings() } }
                         .controlSize(.small)
                     if settingsOpenFailed {
@@ -193,7 +195,7 @@ private struct DeviceRow: View {
                 }
                 .labelsHidden()
                 .toggleStyle(.checkbox)
-                .disabled(model.isRunning || model.isStarting)
+                .disabled(model.isStarting)
                 Label(device.name, systemImage: symbol)
                     .fontWeight(.medium)
                     .lineLimit(1)
