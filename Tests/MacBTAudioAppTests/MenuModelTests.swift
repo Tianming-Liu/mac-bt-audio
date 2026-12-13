@@ -384,10 +384,16 @@ func idleControlsFallBackForEachUnsupportedProperty(canSetVolume: Bool) async th
         model.setSelected(true, uid: "speaker")
         model.setSelected(true, uid: "headset")
         #expect(model.effectiveDelay(uid: "speaker") == 100)
+        model.setDelay(.manual(0), uid: "speaker")
+        #expect(model.effectiveDelay(uid: "speaker") == 100)
         await model.start()?.value
 
         model.setDelay(.manual(120), uid: "speaker")
         #expect(session.changes.last == .delay(120, 1))
+        #expect(model.effectiveDelay(uid: "speaker") == 220)
+        #expect(model.automaticDelay(uid: "speaker") == 100)
+        model.setDelay(.manual(500), uid: "speaker")
+        #expect(model.effectiveDelay(uid: "speaker") == 600)
         model.setMuted(true, uid: "headset")
         #expect(session.changes.last == .mute(true, 2))
         model.setDelay(.automatic, uid: "speaker")

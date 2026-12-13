@@ -28,7 +28,7 @@ double rt_resampler_ppm(const RTResampler *state);
 void rt_resampler_adjust(RTResampler *state, double requested_ppm, double seconds);
 bool rt_resampler_read(RTResampler *state, RTRing *ring, RTFrame *frame);
 
-enum { RT_DELAY_MAX_MS = 500 };
+enum { RT_DELAY_MAX_MS = 500, RT_DELAY_TOTAL_MAX_MS = 1000 };
 RTDelay *rt_delay_create(double rate, uint32_t initial_ms);
 void rt_delay_destroy(RTDelay *delay);
 void rt_delay_set(RTDelay *delay, uint32_t milliseconds);

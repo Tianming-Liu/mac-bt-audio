@@ -378,6 +378,11 @@ public struct DelayBaseline: Equatable, Sendable {
     public let milliseconds: Int
     public let clipped: Bool
 
+    /// Manual calibration is additional to the automatic compensation, including at 500 ms.
+    public func addingManual(_ milliseconds: Int?) -> Int {
+        self.milliseconds + min(Self.maximumMilliseconds, max(0, milliseconds ?? 0))
+    }
+
     public static func align(_ reportedMilliseconds: [Double]) -> [Self] {
         let latencies = reportedMilliseconds.map { $0.isFinite ? max(0, $0) : 0 }
         let maximum = latencies.max() ?? 0

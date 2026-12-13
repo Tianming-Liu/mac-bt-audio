@@ -204,7 +204,7 @@ struct RTDelay {
 
 RTDelay *rt_delay_create(double rate, uint32_t initial_ms) {
     if (!(rate >= 1000 && rate <= 768000)) return NULL;
-    uint32_t count = (uint32_t)ceil(rate * RT_DELAY_MAX_MS / 1000) + 1;
+    uint32_t count = (uint32_t)ceil(rate * RT_DELAY_TOTAL_MAX_MS / 1000) + 1;
     RTDelay *delay = calloc(1, sizeof(*delay) + count * sizeof(RTFrame));
     if (!delay) return NULL;
     delay->rate = rate;
@@ -217,7 +217,7 @@ RTDelay *rt_delay_create(double rate, uint32_t initial_ms) {
 void rt_delay_destroy(RTDelay *delay) { free(delay); }
 
 void rt_delay_set(RTDelay *delay, uint32_t milliseconds) {
-    uint32_t bounded = milliseconds > RT_DELAY_MAX_MS ? RT_DELAY_MAX_MS : milliseconds;
+    uint32_t bounded = milliseconds > RT_DELAY_TOTAL_MAX_MS ? RT_DELAY_TOTAL_MAX_MS : milliseconds;
     delay->requested = (uint32_t)lround(delay->rate * bounded / 1000);
 }
 

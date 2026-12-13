@@ -171,7 +171,7 @@ private struct DeviceRow: View {
     private var settings: DevicePreferences { model.settings(for: device.uid) }
     private var volume: Int { model.displayedVolume(uid: device.uid) }
     private var muted: Bool { model.displayedMuted(uid: device.uid) }
-    private var delay: Int { model.effectiveDelay(uid: device.uid) }
+    private var delay: Int { settings.delay.milliseconds ?? 0 }
     private var maximumDelay: Int { DelayBaseline.maximumMilliseconds }
 
     private var symbol: String {
@@ -243,7 +243,7 @@ private struct DeviceRow: View {
     private var delayControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("延迟").foregroundStyle(.secondary)
+                Text("微调").foregroundStyle(.secondary)
                 Slider(value: Binding(get: { Double(delay) },
                                       set: { model.setDelay(.manual(Int($0.rounded())), uid: device.uid) }),
                        in: 0...Double(maximumDelay)) { Text("\(device.name) 延迟") }
@@ -260,6 +260,8 @@ private struct DeviceRow: View {
                     .frame(width: 52, alignment: .trailing)
             }
             HStack(spacing: 6) {
+                Text("自动 \(model.automaticDelay(uid: device.uid)) ms · 合计 \(model.effectiveDelay(uid: device.uid)) ms")
+                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("−1") { adjustDelay(by: -1) }
                     .disabled(delay == 0)
@@ -269,7 +271,7 @@ private struct DeviceRow: View {
                     .accessibilityLabel("延迟增加 1 毫秒")
                 Button("Auto") { model.setDelay(.automatic, uid: device.uid) }
                     .disabled(settings.delay == .automatic)
-                    .help("恢复自动延迟")
+                    .help("清除手动微调，保留自动对齐")
             }
         }
         .padding(.leading, 4)

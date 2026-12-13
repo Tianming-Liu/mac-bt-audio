@@ -170,7 +170,10 @@ final class MenuModel {
     }
 
     func effectiveDelay(uid: String) -> Int {
-        if let manual = settings(for: uid).delay.milliseconds { return manual }
+        automaticDelay(uid: uid) + (settings(for: uid).delay.milliseconds ?? 0)
+    }
+
+    func automaticDelay(uid: String) -> Int {
         if isRunning { return runningBaselines[uid] ?? 0 }
         return Self.baselines(for: selectedDevices)[uid] ?? 0
     }

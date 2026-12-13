@@ -147,11 +147,11 @@ func downsamplingSineQuality(frequency: Double) throws {
     #expect(10 * log10(linearError / error) > 40)
 }
 
-@Test(arguments: [(48_000, 0), (48_000, 1), (48_000, 500), (44_100, 500), (44_100, 501)])
+@Test(arguments: [(48_000, 0), (48_000, 1), (48_000, 500), (44_100, 500), (44_100, 501), (48_000, 1000), (48_000, 1001)])
 func delayImpulse(rate: Int, ms: Int) throws {
     let delay = try #require(rt_delay_create(Double(rate), UInt32(ms)))
     defer { rt_delay_destroy(delay) }
-    let impulse = Int((Double(min(ms, 500) * rate) / 1000).rounded())
+    let impulse = Int((Double(min(ms, 1000) * rate) / 1000).rounded())
     var detected: [Int] = []
     for frame in 0...(impulse + 2) {
         let output = rt_delay_process(delay, stereo(frame == 0 ? 1 : 0))

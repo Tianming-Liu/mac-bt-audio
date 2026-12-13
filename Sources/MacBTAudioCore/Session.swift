@@ -234,7 +234,7 @@ public final class AudioSession {
         var muted = false
         var manualDelay: Int?
 
-        var delay: Int { manualDelay ?? baseline.milliseconds }
+        var delay: Int { baseline.addingManual(manualDelay) }
     }
 
     private let lifecycle = Lifecycle()
