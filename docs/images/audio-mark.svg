@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none">
+  <title>mac-bt-audio routing mark</title>
+  <circle cx="48" cy="48" r="47" fill="white"/>
+  <g stroke="#111" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M19 40v16m12-26v36m12-48v60M43 48h15m0-24v48m0-48h18M58 48h18M58 72h18"/>
+  </g>
+  <g fill="#111"><circle cx="78" cy="24" r="5"/><circle cx="78" cy="48" r="5"/><circle cx="78" cy="72" r="5"/></g>
+</svg>

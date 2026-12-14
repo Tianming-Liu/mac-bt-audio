@@ -1,31 +1,49 @@
-# mac-bt-audio
+<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" alt="Black audio routing mark"> mac-bt-audio</h1>
 
-macOS 多路音频同步工具，提供菜单栏应用和命令行。通过 CoreAudio Process Tap 采集系统音频，同步转发到选定的蓝牙、内置、有线或 USB 输出。每路可独立调音、静音和设置延迟。
+<p align="center">English · <a href="README_CN.md">简体中文</a></p>
 
-## 菜单栏应用
+<p align="center"><strong>One source. Multiple outputs.</strong><br>System audio routing for macOS · Menu bar + command line</p>
 
-需要 macOS 14.2 或更新版本，以及支持 Swift 6 的工具链。
+<p align="center"><img src="docs/images/audio-routing-banner.svg" width="960" alt="Black and white illustration of one system audio waveform branching into three aligned output waveforms"></p>
+
+mac-bt-audio captures system audio through CoreAudio Process Tap and forwards it in sync to selected Bluetooth, built-in, wired or USB outputs. Each output has independent volume, mute and delay controls.
+
+| Requirement | Interface |
+| --- | --- |
+| macOS 14.2 or later · Swift 6-capable toolchain | Menu bar app · Command line |
+
+## 01 / Menu bar app
+
+### Build and open
 
 ```sh
 ./scripts/build-app.sh
 ```
 
-在 Finder 中打开项目的 `dist` 目录，双击 `MacBTAudio.app`。应用会自动打开控制面板，扬声器图标位于系统菜单栏，Dock 中不显示图标。若菜单栏图标被刘海遮挡或空间不足，控制窗口会出现在主屏右上角，可拖动或按 Esc 关闭。随时可通过 Finder 或 Spotlight 再次打开 MacBTAudio，呼出正在运行的应用的控制面板。
+Open the project's `dist` folder in Finder and double-click `MacBTAudio.app`. The app opens its control panel automatically and places a speaker icon in the menu bar, with no Dock icon. If the menu bar icon is hidden by the notch or limited space, the control window appears at the top right of the main screen; drag it or press Esc to close it. Open MacBTAudio again through Finder or Spotlight at any time to bring up the running app's control panel.
 
-构建脚本会优先使用本机第一个有效的 Apple Development 证书签名并校验。使用同一证书重新构建时，系统可根据应用标识符和证书链识别应用，避免因 `cdhash` 变化导致「屏幕与系统音频录制」权限失效。可通过环境变量 `SIGN_IDENTITY` 指定证书名称或哈希。未指定且本机没有有效的 Apple Development 证书时，脚本会回退到 ad-hoc 签名。
+To install in Applications, run `./scripts/build-app.sh --install`, then double-click `/Applications/MacBTAudio.app`.
 
-若要安装到「应用程序」，运行 `./scripts/build-app.sh --install`，然后双击 `/Applications/MacBTAudio.app`。
+The build script prefers the first valid local Apple Development certificate, signs the app and verifies it. Rebuilding with the same certificate lets macOS identify the app by its bundle identifier and certificate chain, helping prevent Screen & System Audio Recording permission from becoming invalid when the `cdhash` changes. Set `SIGN_IDENTITY` to a certificate name or hash to choose a certificate. When none is specified and no valid local Apple Development certificate is available, the script falls back to ad-hoc signing.
 
-1. 在控制面板中勾选所需输出设备并点击「开始同步」。也可点击菜单栏扬声器图标呼出面板。可选择单台设备。同步期间可直接勾选或取消勾选设备，应用会立即按当前选择切换同步输出。取消勾选最后一台设备会停止同步并恢复 macOS 原有输出。
-2. 播放音频。采集到有声帧且全部选中路由运行后，面板显示绿色「正在同步」。各设备行可独立调音量和静音。用行末箭头展开 0–500 ms 延迟校准，自动对齐始终基于设备上报值，滑块额外叠加 0–500 ms 微调，点击 `Auto` 清除微调。展开「实时状态」可查看采集率、非零输出帧、平滑水位、校正 ppm 及计数。
-3. 设备断开或格式变化时，应用会停止同步并在面板顶部显示原因。设备重连后会恢复原来的选择和独立设置，可再次点击「开始同步」。
-4. 点击「停止同步」或「退出」，系统音频会回到 macOS 原有输出。设备行提示「系统已静音」或音量过低时，请在 macOS 声音设置中检查该设备。
+### Start, adjust, stop
 
-首次开始同步时，按系统提示允许系统音频录制。等待确认期间控制面板仍可响应操作。如果 CoreAudio 等待授权超时，应用会清理并重试一次。若权限被拒绝，或会话启动 5 秒后有音频在播放却仍未采集到有声帧，可用「打开隐私设置」按钮，或手动前往 **系统设置 → 隐私与安全性 → 屏幕与系统音频录制**，允许 MacBTAudio。授权后退出并重新打开应用。
+1. **Select outputs.** Check the devices you want and click **Start Sync** (「开始同步」). The menu bar speaker icon also opens the panel. A single device is supported. During sync, checking or unchecking devices immediately switches the active outputs. Unchecking the last device stops sync and restores the previous macOS output.
+2. **Play audio.** Once audible frames are captured and all selected routes are running, the panel shows a green syncing status (「正在同步」). Adjust volume and mute independently in each device row. Use the arrow at the end of a row to expand the 0–500 ms delay calibration: automatic alignment always uses device-reported values, and the slider adds a further 0–500 ms trim. Click `Auto` to clear the trim. Expand live status (「实时状态」) to inspect capture rate, nonzero output frames, smoothed buffer level, correction ppm and counters.
+3. **Reconnect if needed.** A disconnected device or format change stops sync and displays the reason at the top of the panel. Reconnecting restores the previous selection and per-device settings; click **Start Sync** again.
+4. **Return to the system output.** Click **Stop Sync** (「停止同步」) or **Quit** (「退出」) to restore the previous macOS output. If a device row reports that the system is muted (「系统已静音」) or its volume is too low, check that device in macOS Sound settings.
 
-重新构建并对 `.app` 进行 ad-hoc 签名后，若系统音频录制权限失效，请在 **系统设置 → 隐私与安全性 → 屏幕与系统音频录制** 中关闭并重新开启 MacBTAudio 开关，然后重启应用。
+### Audio recording permission
 
-## 命令行构建与权限
+At the first sync, allow system audio recording when prompted. The panel remains responsive while waiting for confirmation. If CoreAudio times out waiting for authorization, the app cleans up and retries once.
+
+If permission is denied, or audio is playing but no audible frames have been captured five seconds after the session starts, use **Open Privacy Settings** (「打开隐私设置」) or go to **System Settings → Privacy & Security → Screen & System Audio Recording** and allow MacBTAudio. Quit and reopen the app after granting access.
+
+If permission becomes invalid after rebuilding and ad-hoc signing the `.app`, turn MacBTAudio off and back on in **System Settings → Privacy & Security → Screen & System Audio Recording**, then restart the app.
+
+## 02 / Command line
+
+### Build and permissions
 
 ```sh
 swift build -c release
@@ -33,23 +51,30 @@ swift build -c release
 swift test
 ```
 
-实机播放使用 Release 版本，使实时重采样走优化后的代码路径。
+Use the Release build for playback on real devices so that real-time resampling follows the optimized code path.
 
-首次执行 `run` 时，按系统提示允许系统音频录制。若权限被拒绝或播放期间持续采集全零，请前往 **系统设置 → 隐私与安全性 → 屏幕与系统音频录制**，允许提示中列出的程序或终端宿主，然后退出并重新启动命令。CLI 内嵌了 `CFBundleIdentifier` 和 `NSAudioCaptureUsageDescription`，可用于核对权限归属和用途。
+On the first `run`, allow system audio recording when prompted. If permission is denied or capture remains all-zero during playback, open **System Settings → Privacy & Security → Screen & System Audio Recording** and allow the program or terminal host named in the prompt, then exit and restart the command. The CLI embeds `CFBundleIdentifier` and `NSAudioCaptureUsageDescription` to help verify which program owns the permission and why it requests access.
 
-## 命令行实机验证
+### Verify on real devices
 
-1. 连接两台输出设备，运行 `.build/release/mac-bt-audio list`。记下两台设备的数字 ID，也可用 UID。星号标记当前默认输出，数字 ID 可能在设备重连后变化。
-2. 用实际 ID 替换示例中的 `85` 和 `92`，运行 `.build/release/mac-bt-audio run --device 85 --device 92`。启动后会显示 PID、设备明细和自动延迟表。
-3. 播放音乐或节拍音。输入 `volume 85 50`、`mute 85`、`unmute 85`，确认只影响选中设备。用 `status` 查看自动基线，在自动值上按 1–5 ms 额外微调。例如基线为 143 ms 时，可尝试 `delay 85 2`，得到总计 145 ms，再用 `delay 85 auto` 恢复自动值。将两路设备放在相近的位置听节拍，并观察校正 ppm、平滑水位与目标水位，以及欠载、溢出和重同步计数。原始水位会随回调成批写入和读取而变化。排查杂音时，同时检查 Process Tap 和各流的 PCM 格式、AudioBufferList 的缓冲区数和左右声道步幅，以及无效回调计数。全局采集会混入同时发声的其他应用。对照排查时，先只保留测试音源。
-4. 输入 `quit` 或按 Ctrl-C，确认结束后仍在播放的系统音频立即回到 macOS 原有输出路径。也可向启动时显示的 PID 发送 SIGTERM 验证退出清理。
+1. **Find the devices.** Connect two outputs and run `.build/release/mac-bt-audio list`. Note their numeric IDs or use UIDs. An asterisk marks the current default output; numeric IDs may change after reconnecting.
+2. **Start the session.** Replace `85` and `92` with the actual IDs and run `.build/release/mac-bt-audio run --device 85 --device 92`. Startup prints the PID, device details and automatic delay table.
+3. **Listen and adjust.** Play music or a metronome. Enter `volume 85 50`, `mute 85` and `unmute 85` to confirm that only the selected device changes. Use `status` to inspect the automatic baseline and add 1–5 ms of trim. For a 143 ms baseline, for example, `delay 85 2` gives a total of 145 ms; `delay 85 auto` restores the automatic value. Put both devices near each other, listen to the beat and watch correction ppm, smoothed and target buffer levels, and underrun, overflow and resync counters. Raw buffer levels vary as callbacks write and read in batches. When investigating noise, also check the PCM formats of the Process Tap and each stream, the AudioBufferList buffer count, left/right channel strides and invalid callback counters. Global capture includes other apps playing at the same time; leave only the test source playing when comparing results.
+4. **Check cleanup.** Enter `quit` or press Ctrl-C. Any system audio still playing should immediately return to the previous macOS output path. You can also send SIGTERM to the PID printed at startup to verify exit cleanup.
 
-`delay <ID> <0-500>` 设置自动对齐之外的额外微调延迟，步进为 1 ms。自动模式以设备、主声道流、安全偏移和一个缓冲周期的上报总时延计算差值，最慢设备设为 0 ms，超过 500 ms 时截断并提示。单路排障可使用 `run --device <ID|UID> --allow-single`。输入 `help` 可查看全部交互命令。
+| Control | Behavior |
+| --- | --- |
+| `delay <ID> <0-500>` | Adds 0–500 ms of trim on top of automatic alignment, in 1 ms steps. |
+| `delay <ID> auto` | Clears the trim and restores the automatic value. |
+| `run --device <ID\|UID> --allow-single` | Runs a single output for troubleshooting. |
+| `help` | Lists all interactive commands. |
 
-## 音频引擎
+Automatic mode compares the total reported latency of each device, its main-channel stream, safety offset and one buffer period. The slowest device receives 0 ms of added delay; values above 500 ms are clamped with a warning.
 
-- Swift 控制层负责设备枚举、会话生命周期和交互。C 层运行 IOProc、无锁 SPSC、多相带限 FIR 重采样、交叉淡化延迟线和音量斜坡。以 CoreAudio 时间戳建立共同起点，并用目标水位的 PI 控制调整重采样步进。
-- 标称采样率来自已验证的 HAL PCM 格式，用于计算初始重采样比。各路实测帧率来自回调实际处理的帧数和 IO 周期的主机时钟。HAL 的实际采样率属性从设备时间戳估计，输出的样本时间和 rate scalar 表示设备时间轴。持续水位误差直接反映实际生产与消费的差额，由 PI 控制器校正。
-- 自动对齐以 CoreAudio 上报为基准。蓝牙设备内部的编解码和缓冲时延可能变化，双蓝牙的听感及长期漂移仍需实机验证。
-- 运行需要原生 Float32 PCM 虚拟流。设备断开或所选设备／采集格式变化时，会话停止并释放采集。重新运行 `list` 后可启动新会话。
-- 单路出现欠载或溢出时会淡出、重新预填充并淡入，`status` 会累计重同步次数。重同步后可重新校对两路听感。
+## 03 / Audio engine
+
+- **Control and rendering.** Swift handles device enumeration, session lifecycle and interaction. C runs the IOProc, lock-free SPSC, polyphase band-limited FIR resampling, crossfading delay lines and volume ramps. CoreAudio timestamps establish a common starting point; a PI controller adjusts the resampling step using the target buffer level.
+- **Rates and clocks.** The nominal sample rate comes from the validated HAL PCM format and determines the initial resampling ratio. Measured per-route frame rates use the number of frames actually processed by callbacks and the host clock for IO periods. HAL's actual sample-rate property is estimated from device timestamps; output sample time and rate scalar describe the device timeline. Persistent buffer-level error directly reflects the gap between production and consumption, which the PI controller corrects.
+- **Alignment limits.** Automatic alignment uses CoreAudio-reported values. Bluetooth codec and internal buffering latency can change; perceived alignment and long-term drift with two Bluetooth devices still require testing on real hardware.
+- **Formats and lifecycle.** Native Float32 PCM virtual streams are required. Device disconnection or a selected device/capture format change stops the session and releases capture. Run `list` again before starting a new session.
+- **Recovery.** A route that underruns or overflows fades out, prefills again and fades back in. `status` counts resyncs; check the perceived alignment of both outputs again after a resync.

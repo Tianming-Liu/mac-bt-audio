@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="480" viewBox="0 0 1440 480">
+  <title>One system audio source, multiple aligned outputs</title>
+  <desc>A monochrome editorial illustration of a source waveform splitting into three output waveforms. A routing concept, not an application screenshot.</desc>
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#e5e5e5" stroke-width="1"/></pattern>
+    <g id="wave" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round">
+      <path d="M0 0h18m8-12v24m12-34v44m12-59v74m12-89v104m12-87v70m12-56v42m12-34v26m12-36v46m12-61v76m12-60v44m12-32v20m12-10h18"/>
+    </g>
+  </defs>
+  <path fill="#f9f9f9" d="M0 0h1440v480H0z"/>
+  <path fill="url(#grid)" d="M0 0h1440v480H0z"/>
+  <path fill="#111" d="M0 0h480v480H0z"/>
+  <g fill="white">
+    <text x="48" y="59" font-family="monospace" font-size="13" letter-spacing="3">MAC / BT / AUDIO</text>
+    <text x="48" y="146" font-family="Georgia,serif" font-size="52">One source.</text>
+    <text x="48" y="204" font-family="Georgia,serif" font-size="52">Multiple outputs.</text>
+    <text x="48" y="431" font-family="monospace" font-size="12" letter-spacing="2">COREAUDIO PROCESS TAP</text>
+  </g>
+  <use href="#wave" x="96" y="302" color="white" transform="translate(-48 0)"/>
+  <g stroke="#111" fill="none" stroke-width="2">
+    <path d="M480 240h138q28 0 28-28v-75q0-25 25-25h169M618 240h222M618 240q28 0 28 28v75q0 25 25 25h169"/>
+    <path d="M840 112h492M840 240h492M840 368h492" stroke="#d5d5d5"/>
+    <path d="M896 76v328" stroke="#aaa" stroke-dasharray="3 7"/>
+  </g>
+  <g fill="#111"><circle cx="618" cy="240" r="6"/><circle cx="840" cy="112" r="5"/><circle cx="840" cy="240" r="5"/><circle cx="840" cy="368" r="5"/></g>
+  <g color="#111">
+    <use href="#wave" x="896" y="112"/>
+    <use href="#wave" x="896" y="240"/>
+    <use href="#wave" x="896" y="368"/>
+  </g>
+  <g font-family="monospace" font-size="12" letter-spacing="2" fill="#555">
+    <text x="704" y="59">ROUTE / ALIGN / ADJUST</text>
+    <text x="1180" y="116">OUT 01</text><text x="1180" y="244">OUT 02</text><text x="1180" y="372">OUT 03</text>
+    <text x="704" y="431">BLUETOOTH · BUILT-IN · WIRED · USB</text>
+  </g>
+</svg>
