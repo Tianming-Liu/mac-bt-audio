@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" alt="Black audio routing mark"> mac-bt-audio</h1>
+<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" alt="Blue A with three dots on a white rounded square"> mac-bt-audio</h1>
 
 <p align="center">English · <a href="README_CN.md">简体中文</a></p>
 

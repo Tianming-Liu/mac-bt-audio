@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" alt="黑色音频路由标记"> mac-bt-audio</h1>
+<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" alt="白色圆角方形上的蓝色 A 与三个圆点"> mac-bt-audio</h1>
 
 <p align="center"><a href="README.md">English</a> · 简体中文</p>
 
