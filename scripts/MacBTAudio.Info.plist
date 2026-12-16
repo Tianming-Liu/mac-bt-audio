@@ -8,6 +8,8 @@
     <string>MacBTAudio</string>
     <key>CFBundleExecutable</key>
     <string>MacBTAudioApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.local.mac-bt-audio.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

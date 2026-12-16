@@ -1,10 +1,12 @@
-<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" align="absmiddle" alt="白色圆角方形上的蓝色 A 与三个圆点"> mac-bt-audio</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-zh-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-zh-light.svg">
+    <img src="docs/images/hero-zh-light.svg" width="960" alt="mac-bt-audio — macOS 多蓝牙与系统音频同步输出及独立音量控制">
+  </picture>
+</p>
 
 <p align="center"><a href="README.md">English</a> · 简体中文</p>
-
-<p align="center"><strong>一个音源，多路输出。</strong><br>macOS 系统音频同步 · 菜单栏与命令行</p>
-
-<p align="center"><img src="docs/images/audio-routing-banner.svg" width="960" alt="黑白音频路由示意图：一路系统音频波形分流为三路对齐的输出波形"></p>
 
 mac-bt-audio 通过 CoreAudio Process Tap 采集系统音频，同步转发到选定的蓝牙、内置、有线或 USB 输出。每路可独立调音、静音和设置延迟。
 
@@ -78,3 +80,7 @@ swift test
 - **对齐边界。** 自动对齐以 CoreAudio 上报为基准。蓝牙设备内部的编解码和缓冲时延可能变化，双蓝牙的听感及长期漂移仍需实机验证。
 - **格式与生命周期。** 运行需要原生 Float32 PCM 虚拟流。设备断开或所选设备／采集格式变化时，会话停止并释放采集。重新运行 `list` 后可启动新会话。
 - **恢复行为。** 单路出现欠载或溢出时会淡出、重新预填充并淡入，`status` 会累计重同步次数。重同步后可重新校对两路听感。
+
+## 开源协议
+
+本项目采用 MIT License，详见 [LICENSE](LICENSE)。

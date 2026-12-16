@@ -1,10 +1,12 @@
-<h1 align="center"><img src="docs/images/audio-mark.svg" width="36" height="36" align="absmiddle" alt="Blue A with three dots on a white rounded square"> mac-bt-audio</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-en-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-en-light.svg">
+    <img src="docs/images/hero-en-light.svg" width="960" alt="mac-bt-audio — Multi-output Bluetooth &amp; system audio sync for macOS">
+  </picture>
+</p>
 
 <p align="center">English · <a href="README_CN.md">简体中文</a></p>
-
-<p align="center"><strong>One source. Multiple outputs.</strong><br>System audio routing for macOS · Menu bar + command line</p>
-
-<p align="center"><img src="docs/images/audio-routing-banner.svg" width="960" alt="Black and white illustration of one system audio waveform branching into three aligned output waveforms"></p>
 
 mac-bt-audio captures system audio through CoreAudio Process Tap and forwards it in sync to selected Bluetooth, built-in, wired or USB outputs. Each output has independent volume, mute and delay controls.
 
@@ -78,3 +80,7 @@ Automatic mode compares the total reported latency of each device, its main-chan
 - **Alignment limits.** Automatic alignment uses CoreAudio-reported values. Bluetooth codec and internal buffering latency can change; perceived alignment and long-term drift with two Bluetooth devices still require testing on real hardware.
 - **Formats and lifecycle.** Native Float32 PCM virtual streams are required. Device disconnection or a selected device/capture format change stops the session and releases capture. Run `list` again before starting a new session.
 - **Recovery.** A route that underruns or overflows fades out, prefills again and fades back in. `status` counts resyncs; check the perceived alignment of both outputs again after a resync.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).

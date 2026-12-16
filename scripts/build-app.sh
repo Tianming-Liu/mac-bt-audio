@@ -79,9 +79,12 @@ mkdir -p dist
 staging="$(mktemp -d dist/.MacBTAudio.XXXXXX)"
 trap 'rm -rf "$staging"' EXIT
 bundle="$staging/MacBTAudio.app"
-mkdir -p "$bundle/Contents/MacOS"
+iconset="$staging/AppIcon.iconset"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$iconset"
 install -m 755 "$binary" "$bundle/Contents/MacOS/MacBTAudioApp"
 install -m 644 scripts/MacBTAudio.Info.plist "$bundle/Contents/Info.plist"
+swift scripts/generate-app-icon.swift "$iconset"
+iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/AppIcon.icns"
 
 plutil -lint "$bundle/Contents/Info.plist"
 IDENTITY="${SIGN_IDENTITY:-}"
