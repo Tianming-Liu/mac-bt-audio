@@ -1,18 +1,18 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-zh-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-zh-light.svg">
-    <img src="docs/images/hero-zh-light.svg" width="960" alt="mac-bt-audio — macOS 多蓝牙与系统音频同步输出及独立音量控制">
+    <img src="docs/images/hero-zh-light.svg" width="565" alt="mac-bt-audio — macOS 多蓝牙与系统音频同步输出及独立音量控制">
   </picture>
 </p>
 
 <p align="center"><a href="README.md">English</a> · 简体中文</p>
 
-mac-bt-audio 通过 CoreAudio Process Tap 采集系统音频，同步转发到选定的蓝牙、内置、有线或 USB 输出。每路可独立调音、静音和设置延迟。
+## 核心特性
 
-| 运行要求 | 使用方式 |
-| --- | --- |
-| macOS 14.2 或更新版本 · 支持 Swift 6 的工具链 | 菜单栏应用 · 命令行 |
+- 通过 CoreAudio Process Tap 采集系统音频，并同步路由至所选蓝牙、内置、有线或 USB 输出设备。
+- 支持为每路输出独立调节音量、静音状态与时间延迟。
+- 提供原生 macOS 菜单栏应用与命令行工具，无外部第三方依赖。
+- 运行环境：macOS 14.2 及以上，构建需要支持 Swift 6 的工具链。
 
 ## 01 / 菜单栏应用
 

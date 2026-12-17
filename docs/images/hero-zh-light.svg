@@ -1,9 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="192" viewBox="0 0 960 192" role="img" aria-labelledby="title subtitle">
-  <g transform="translate(157 48)" aria-hidden="true">
-    <rect width="96" height="96" rx="22" fill="#111113"/>
-    <path fill="#FFFFFF" fill-rule="evenodd" d="M15 30H31Q43 30 43 39Q43 45 38 47Q45 49 45 56Q45 66 32 66H15Z M24 37V44H30Q38 40.5 30 37Z M24 51V59H31Q41 55 31 51Z M45 30H73V38H63.5V66H54.5V38H45Z"/>
-    <circle cx="75.5" cy="60.5" r="5.5" fill="#0A84FF"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="565" height="110" viewBox="0 0 565 110" role="img" aria-labelledby="title desc">
+  <title id="title">mac-bt-audio</title>
+  <desc id="desc">macOS 多蓝牙与系统音频同步输出及独立音量控制</desc>
+  <g aria-hidden="true">
+    <rect x="0" y="15" width="80" height="80" rx="18" fill="#111113"/>
+    <g transform="translate(0 15) scale(.8333333)">
+      <path fill="#FFFFFF" fill-rule="evenodd" d="M15 30H31Q43 30 43 39Q43 45 38 47Q45 49 45 56Q45 66 32 66H15Z M24 37V44H30Q38 40.5 30 37Z M24 51V59H31Q41 55 31 51Z M45 30H73V38H63.5V66H54.5V38H45Z"/>
+      <circle cx="75.5" cy="60.5" r="5.5" fill="#0A84FF"/>
+    </g>
   </g>
-  <text id="title" x="282" y="93" fill="#111113" font-family="Arial, Helvetica, sans-serif" font-size="62" font-weight="700">mac-bt-audio</text>
-  <text id="subtitle" x="284" y="141" fill="#52525B" font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="23">macOS 多蓝牙与系统音频同步输出及独立音量控制</text>
+  <text x="104" y="49.5" fill="#111113" font-family="system-ui, Arial, sans-serif" font-size="46" font-weight="700">mac-bt-audio</text>
+  <text x="104" y="93" fill="#52525B" font-family="system-ui, Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="19">macOS 多蓝牙与系统音频同步输出及独立音量控制</text>
 </svg>

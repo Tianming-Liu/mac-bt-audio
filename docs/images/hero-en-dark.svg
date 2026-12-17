@@ -1,9 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="192" viewBox="0 0 960 192" role="img" aria-labelledby="title subtitle">
-  <g transform="translate(138 48)" aria-hidden="true">
-    <rect width="96" height="96" rx="22" fill="#F5F5F7"/>
-    <path fill="#111113" fill-rule="evenodd" d="M15 30H31Q43 30 43 39Q43 45 38 47Q45 49 45 56Q45 66 32 66H15Z M24 37V44H30Q38 40.5 30 37Z M24 51V59H31Q41 55 31 51Z M45 30H73V38H63.5V66H54.5V38H45Z"/>
-    <circle cx="75.5" cy="60.5" r="5.5" fill="#0A84FF"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="110" viewBox="0 0 600 110" role="img" aria-labelledby="title desc">
+  <title id="title">mac-bt-audio</title>
+  <desc id="desc">Multi-output Bluetooth &amp; system audio sync for macOS</desc>
+  <g aria-hidden="true">
+    <rect x="0" y="15" width="80" height="80" rx="18" fill="#F5F5F7"/>
+    <g transform="translate(0 15) scale(.8333333)">
+      <path fill="#111113" fill-rule="evenodd" d="M15 30H31Q43 30 43 39Q43 45 38 47Q45 49 45 56Q45 66 32 66H15Z M24 37V44H30Q38 40.5 30 37Z M24 51V59H31Q41 55 31 51Z M45 30H73V38H63.5V66H54.5V38H45Z"/>
+      <circle cx="75.5" cy="60.5" r="5.5" fill="#0A84FF"/>
+    </g>
   </g>
-  <text id="title" x="263" y="93" fill="#F5F5F7" font-family="Arial, Helvetica, sans-serif" font-size="62" font-weight="700">mac-bt-audio</text>
-  <text id="subtitle" x="265" y="139" fill="#9CA3AF" font-family="Arial, Helvetica, sans-serif" font-size="23">Multi-output Bluetooth &amp; system audio sync for macOS</text>
+  <text x="104" y="49.5" fill="#F5F5F7" font-family="system-ui, Arial, sans-serif" font-size="46" font-weight="700">mac-bt-audio</text>
+  <text x="104" y="91" fill="#9CA3AF" font-family="system-ui, Arial, sans-serif" font-size="19">Multi-output Bluetooth &amp; system audio sync for macOS</text>
 </svg>

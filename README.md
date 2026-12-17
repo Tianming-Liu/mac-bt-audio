@@ -1,18 +1,18 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-en-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-en-light.svg">
-    <img src="docs/images/hero-en-light.svg" width="960" alt="mac-bt-audio — Multi-output Bluetooth &amp; system audio sync for macOS">
+    <img src="docs/images/hero-en-light.svg" width="600" alt="mac-bt-audio — Multi-output Bluetooth &amp; system audio sync for macOS">
   </picture>
 </p>
 
 <p align="center">English · <a href="README_CN.md">简体中文</a></p>
 
-mac-bt-audio captures system audio through CoreAudio Process Tap and forwards it in sync to selected Bluetooth, built-in, wired or USB outputs. Each output has independent volume, mute and delay controls.
+## Highlights
 
-| Requirement | Interface |
-| --- | --- |
-| macOS 14.2 or later · Swift 6-capable toolchain | Menu bar app · Command line |
+- Captures system audio via CoreAudio Process Tap and routes it in sync to selected Bluetooth, built-in, wired, or USB outputs.
+- Independent volume, mute, and delay controls for each output.
+- Native macOS menu bar app and command-line interface with no external dependencies.
+- Requires macOS 14.2 or later and a Swift 6-capable toolchain.
 
 ## 01 / Menu bar app
 
